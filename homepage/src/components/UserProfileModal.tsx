@@ -51,6 +51,9 @@ export function UserProfileModal({
   const [showMenu, setShowMenu] = useState(false);
   const [copied, setCopied] = useState(false);
   const [userNote, setUserNote] = useState<NoteData | null>(selectedProfile?.note || null);
+  const [isEditingNote, setIsEditingNote] = useState(false);
+  const [noteInput, setNoteInput] = useState('');
+  const [isSavingNote, setIsSavingNote] = useState(false);
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [editColor1, setEditColor1] = useState(selectedProfile?.themeGradient?.color1 || '#0099ff');
   const [editColor2, setEditColor2] = useState(selectedProfile?.themeGradient?.color2 || '#7928ca');
@@ -226,6 +229,67 @@ export function UserProfileModal({
     }
   };
 
+  const handleSaveInlineNote = async () => {
+    const trimmed = noteInput.trim();
+    setIsSavingNote(true);
+    try {
+      await fetch(`${API_BASE}/api/auth/user/note`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${localStorage.getItem('token')}`
+        },
+        body: JSON.stringify({ text: trimmed, duration: '1day' })
+      });
+      await fetch(`${API_BASE}/api/auth/profile`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${localStorage.getItem('token')}`
+        },
+        body: JSON.stringify({ customActivity: trimmed })
+      });
+      setProfileData((prev: any) => ({ ...prev, customActivity: trimmed, note: { ...(prev?.note || {}), text: trimmed } }));
+      setUserNote({ text: trimmed, duration: '1day' });
+      if (setUser && user) {
+        setUser({ ...user, customActivity: trimmed, note: { ...(user.note || {}), text: trimmed } } as any);
+      }
+      setIsEditingNote(false);
+    } catch (err) {
+      console.error('Failed to save status note:', err);
+    } finally {
+      setIsSavingNote(false);
+    }
+  };
+
+  const handleClearInlineNote = async () => {
+    setIsSavingNote(true);
+    try {
+      await fetch(`${API_BASE}/api/auth/user/note`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+      });
+      await fetch(`${API_BASE}/api/auth/profile`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${localStorage.getItem('token')}`
+        },
+        body: JSON.stringify({ customActivity: '' })
+      });
+      setProfileData((prev: any) => ({ ...prev, customActivity: '', note: null }));
+      setUserNote(null);
+      if (setUser && user) {
+        setUser({ ...user, customActivity: '', note: null } as any);
+      }
+      setIsEditingNote(false);
+    } catch (err) {
+      console.error('Failed to clear status note:', err);
+    } finally {
+      setIsSavingNote(false);
+    }
+  };
+
   const handleSaveProfileEdit = async () => {
     setIsSavingProfile(true);
     setSaveProfileError(null);
@@ -328,19 +392,35 @@ export function UserProfileModal({
   const cardColor2 = isEditingProfile ? editColor2 : (profileData.themeGradient?.color2 || selectedProfile.themeGradient?.color2 || '#7928ca');
   const cardAngle = isEditingProfile ? editAngle : (profileData.themeGradient?.angle ?? selectedProfile.themeGradient?.angle ?? 135);
 
-  // Adaptive buttons and accents that dynamically match the user's custom gradient theme
+  // Adaptive buttons, cards, containers and accents that dynamically match the user's custom gradient theme
   const adaptiveButtonStyle: React.CSSProperties = {
     background: `linear-gradient(${cardAngle}deg, ${cardColor1} 0%, ${cardColor2} 100%)`,
-    boxShadow: `0 4px 14px ${cardColor1}50, inset 0 1px 0 rgba(255, 255, 255, 0.5), inset 0 -1px 0 rgba(0, 0, 0, 0.25)`,
-    border: '1px solid rgba(255, 255, 255, 0.35)',
+    boxShadow: `0 4px 16px ${cardColor1}60, inset 0 1px 0 rgba(255, 255, 255, 0.6), inset 0 -1px 0 rgba(0, 0, 0, 0.25)`,
+    border: '1.5px solid rgba(255, 255, 255, 0.45)',
     color: '#ffffff'
   };
 
   const adaptiveSecondaryButtonStyle: React.CSSProperties = {
-    background: `linear-gradient(${cardAngle}deg, ${cardColor1}15 0%, ${cardColor2}25 100%)`,
-    boxShadow: `0 2px 8px ${cardColor1}20, inset 0 1px 0 rgba(255, 255, 255, 0.25)`,
-    border: `1px solid ${cardColor1}50`
+    background: `linear-gradient(${cardAngle}deg, ${cardColor1}30 0%, ${cardColor2}45 100%)`,
+    boxShadow: `0 2px 10px ${cardColor1}30, inset 0 1px 0 rgba(255, 255, 255, 0.35)`,
+    border: `1.5px solid ${cardColor1}70`,
+    color: '#ffffff'
   };
+
+  const adaptiveCardBoxStyle: React.CSSProperties = {
+    background: `linear-gradient(${cardAngle}deg, ${cardColor1}22 0%, ${cardColor2}32 100%)`,
+    border: `1.5px solid ${cardColor1}55`,
+    boxShadow: `0 8px 30px ${cardColor1}25, inset 0 1px 0 rgba(255, 255, 255, 0.25)`,
+    backdropFilter: 'blur(16px)'
+  };
+
+  const adaptiveInnerBoxStyle: React.CSSProperties = {
+    background: `linear-gradient(${cardAngle}deg, ${cardColor1}30 0%, ${cardColor2}42 100%)`,
+    border: `1px solid ${cardColor1}60`,
+    backdropFilter: 'blur(12px)'
+  };
+
+  const currentNoteText = profileData?.customActivity || profileData?.note?.text || userNote?.text || '';
 
   // Banner: custom image/gif if uploaded, or a glossy crystal glass overlay
   const bannerStyle = (profileData.banner || selectedProfile.banner) 
@@ -407,9 +487,112 @@ export function UserProfileModal({
               />
             </div>
 
-            {/* Avatar Section */}
+            {/* Avatar & Y2K Thought Bubble Section */}
             <div className="px-6 py-4">
               <div className="flex flex-col items-start gap-1">
+                {/* Y2K Frutiger Aero Glossy Note Bubble */}
+                {!isEditingNote && (currentNoteText || isOwnProfile) && (
+                  <div className="relative mb-2 z-20">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isOwnProfile) {
+                          setIsEditingNote(true);
+                          setNoteInput(currentNoteText || '');
+                        }
+                      }}
+                      title={isOwnProfile ? "Click to set or change your status note" : undefined}
+                      className={`group relative max-w-[270px] text-left px-3.5 py-1.5 rounded-2xl transition-all select-none ${
+                        isOwnProfile ? 'cursor-pointer hover:scale-[1.02] hover:shadow-lg' : 'cursor-default'
+                      }`}
+                      style={{
+                        background: 'linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(225, 245, 255, 0.92) 55%, rgba(190, 230, 255, 0.95) 100%)',
+                        border: '1.5px solid rgba(255, 255, 255, 0.9)',
+                        boxShadow: `0 4px 15px ${cardColor1}50, inset 0 1px 1px #ffffff`,
+                        color: '#0f172a'
+                      }}
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xs shrink-0">💭</span>
+                        <span className="text-xs font-bold truncate">
+                          {currentNoteText || (isOwnProfile ? "Share what's on your mind…" : '')}
+                        </span>
+                        {isOwnProfile && (
+                          <span className="opacity-0 group-hover:opacity-100 transition-opacity text-[11px] text-blue-600 font-bold ml-1">
+                            ✎
+                          </span>
+                        )}
+                      </div>
+                      {/* Tail pointing down toward avatar */}
+                      <div 
+                        className="absolute -bottom-1.5 left-6 w-3 h-3 rotate-45"
+                        style={{
+                          background: 'rgba(190, 230, 255, 0.95)',
+                          borderRight: '1.5px solid rgba(255, 255, 255, 0.9)',
+                          borderBottom: '1.5px solid rgba(255, 255, 255, 0.9)'
+                        }}
+                      />
+                    </button>
+                  </div>
+                )}
+
+                {/* Inline Note Editor for Profile Owner */}
+                {isEditingNote && isOwnProfile && (
+                  <div 
+                    className="p-3 rounded-2xl shadow-2xl border border-white/70 mb-2 w-full max-w-[270px] animate-in fade-in z-30"
+                    style={{
+                      background: 'linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(228, 246, 255, 0.95) 100%)',
+                      boxShadow: `0 8px 25px ${cardColor1}60`,
+                      color: '#0f172a'
+                    }}
+                  >
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-xs font-bold text-slate-800 flex items-center gap-1">
+                        <span>💭</span> Status Note
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setIsEditingNote(false)}
+                        className="text-slate-400 hover:text-slate-700 text-xs font-bold p-0.5"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={noteInput}
+                      onChange={e => setNoteInput(e.target.value)}
+                      placeholder="Type whatever you want…"
+                      maxLength={100}
+                      autoFocus
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') handleSaveInlineNote();
+                        if (e.key === 'Escape') setIsEditingNote(false);
+                      }}
+                      className="w-full px-3 py-1.5 rounded-xl border border-blue-200 bg-white text-xs text-slate-900 outline-none focus:ring-2 focus:ring-blue-400 font-medium mb-2"
+                    />
+                    <div className="flex items-center justify-between gap-1.5">
+                      {currentNoteText ? (
+                        <button
+                          type="button"
+                          onClick={handleClearInlineNote}
+                          className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-red-500 hover:bg-red-50 transition-colors"
+                        >
+                          Clear
+                        </button>
+                      ) : <span className="text-[10px] text-slate-400">{noteInput.length}/100</span>}
+                      <button
+                        type="button"
+                        disabled={isSavingNote}
+                        onClick={handleSaveInlineNote}
+                        className="px-3.5 py-1 rounded-lg text-xs font-bold text-white bg-gradient-to-r from-blue-500 to-indigo-600 shadow-md hover:brightness-110 transition-all disabled:opacity-50"
+                      >
+                        {isSavingNote ? 'Saving…' : 'Save'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {/* Avatar */}
                 <div className="relative shrink-0">
                   <div className="w-20 h-20 rounded-full bg-slate-900 border-4 border-white/80 overflow-hidden shadow-2xl">
@@ -463,7 +646,7 @@ export function UserProfileModal({
 
                 {/* Verified Connections Quick Bar */}
                 {userConnections.length > 0 && (
-                  <div className="mb-4 rounded-xl border border-[var(--app-border)] bg-[var(--app-panel)] p-3">
+                  <div className="mb-4 rounded-xl border p-3 backdrop-blur-md" style={adaptiveCardBoxStyle}>
                     <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-[var(--text-secondary)] mb-2">
                       <Link2 className="h-3 w-3" /> Connected Accounts ({userConnections.length})
                     </p>
@@ -474,7 +657,7 @@ export function UserProfileModal({
                           href={conn.profileUrl || '#'}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[var(--app-surface)] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[var(--app-surface-hover)] transition-all shadow-xs"
+                          className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold text-white transition-all shadow-xs" style={adaptiveInnerBoxStyle}
                         >
                           <div className="w-3.5 h-3.5 flex items-center justify-center" style={{ color: getProviderColor(conn.provider) }}>
                             <ConnectionIcon provider={conn.provider} size={13} />
@@ -733,14 +916,14 @@ export function UserProfileModal({
                 <button
                   type="button"
                   onClick={() => setIsEditingProfile(false)}
-                  className="px-3 py-1.5 rounded-lg border border-white/20 text-xs font-semibold text-white/80 hover:bg-white/10 transition-colors"
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white transition-all shadow-xs" style={adaptiveSecondaryButtonStyle}
                 >
                   Cancel
                 </button>
               </div>
 
               {/* 1. Identity Card Dual Gradient */}
-              <div className="p-4 rounded-2xl border border-white/15 bg-black/30 backdrop-blur-md space-y-4">
+              <div className="p-4 rounded-2xl space-y-4 text-white" style={adaptiveCardBoxStyle}>
                 <div>
                   <h4 className="text-xs font-bold uppercase tracking-wider text-white/90 flex items-center gap-1.5 mb-1">
                     <Palette className="w-4 h-4 text-cyan-400" /> Double Gradient Colors
@@ -831,13 +1014,13 @@ export function UserProfileModal({
                     max="360"
                     value={editAngle}
                     onChange={e => setEditAngle(Number(e.target.value))}
-                    className="w-full accent-cyan-400"
+                    className="w-full cursor-pointer h-2 rounded-lg" style={{ accentColor: editColor1 }}
                   />
                 </div>
               </div>
 
               {/* 2. Profile Badges (View and Remove) */}
-              <div className="p-4 rounded-2xl border border-white/15 bg-black/30 backdrop-blur-md space-y-3">
+              <div className="p-4 rounded-2xl space-y-3 text-white" style={adaptiveCardBoxStyle}>
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-white/90 flex items-center gap-1.5">
                     <Sparkles className="w-4 h-4 text-amber-400" /> Your Profile Badges ({editBadges.length})
@@ -886,7 +1069,7 @@ export function UserProfileModal({
               </div>
 
               {/* 3. Display Name, Pronouns & Bio */}
-              <div className="p-4 rounded-2xl border border-white/15 bg-black/30 backdrop-blur-md space-y-3">
+              <div className="p-4 rounded-2xl space-y-3 text-white" style={adaptiveCardBoxStyle}>
                 <h4 className="text-xs font-bold uppercase tracking-wider text-white/90">
                   Profile Details
                 </h4>
@@ -934,7 +1117,7 @@ export function UserProfileModal({
                 <button
                   type="button"
                   onClick={() => setIsEditingProfile(false)}
-                  className="px-4 py-2 rounded-xl border border-white/20 text-xs font-bold text-white hover:bg-white/10 transition-colors"
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-white transition-all shadow-xs" style={adaptiveSecondaryButtonStyle}
                 >
                   Cancel
                 </button>
@@ -951,11 +1134,11 @@ export function UserProfileModal({
             </div>
           ) : (
             <div className="flex-1 flex flex-col p-6 overflow-y-auto space-y-5 bg-[var(--app-panel)]/50">
-              <div className="p-5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] shadow-md space-y-3">
+              <div className="p-5 rounded-2xl shadow-md space-y-3 text-white" style={adaptiveCardBoxStyle}>
                 <div className="flex items-center justify-between">
                   <div>
-                    <h3 className="font-bold text-base text-[var(--text-primary)]">Your Community Identity</h3>
-                    <p className="text-xs text-[var(--text-secondary)]">Member #{profileData.memberNumber || user?.memberNumber || '1'} of the Space Network</p>
+                    <h3 className="font-bold text-base text-white">Your Community Identity</h3>
+                    <p className="text-xs text-white/70">Member #{profileData.memberNumber || user?.memberNumber || '1'} of the Space Network</p>
                   </div>
                   {((profileData.badges && profileData.badges.length > 0) || (profileData.memberNumber && profileData.memberNumber <= 100)) && (
                     <UserBadgesList 
@@ -965,21 +1148,21 @@ export function UserProfileModal({
                     />
                   )}
                 </div>
-                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                <p className="text-xs text-white/70 leading-relaxed">
                   Your badges are proudly displayed on your profile. The OG Badge is exclusive to the first 100 members of Space.
                 </p>
               </div>
 
-              <div className="p-5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] shadow-md space-y-3">
-                <h4 className="text-xs font-bold text-[var(--text-secondary)] uppercase tracking-wider">Account Details</h4>
+              <div className="p-5 rounded-2xl shadow-md space-y-3 text-white" style={adaptiveCardBoxStyle}>
+                <h4 className="text-xs font-bold uppercase tracking-wider text-white/90">Account Details</h4>
                 <div className="grid grid-cols-2 gap-3 text-xs">
-                  <div className="p-3 rounded-xl bg-[var(--app-panel)] border border-[var(--app-border)]">
-                    <span className="text-[var(--text-secondary)] block">Registered</span>
-                    <span className="font-bold text-[var(--text-primary)]">{joinedDate}</span>
+                  <div className="p-3 rounded-xl border backdrop-blur-md" style={adaptiveInnerBoxStyle}>
+                    <span className="text-white/70 block">Registered</span>
+                    <span className="font-bold text-white">{joinedDate}</span>
                   </div>
-                  <div className="p-3 rounded-xl bg-[var(--app-panel)] border border-[var(--app-border)]">
-                    <span className="text-[var(--text-secondary)] block">Status</span>
-                    <span className="font-bold text-green-400 capitalize">{userStatus}</span>
+                  <div className="p-3 rounded-xl border backdrop-blur-md" style={adaptiveInnerBoxStyle}>
+                    <span className="text-white/70 block">Status</span>
+                    <span className="font-bold capitalize" style={{ color: cardColor1 }}>{userStatus}</span>
                   </div>
                 </div>
               </div>
@@ -989,14 +1172,16 @@ export function UserProfileModal({
           <div className="flex-1 flex flex-col">
             {/* Navigation Tabs */}
             <div 
-              className="h-12 px-6 flex items-center gap-4 border-b border-[var(--app-border)] bg-[var(--app-surface)] shrink-0"
+              className="h-12 px-6 flex items-center gap-4 border-b shrink-0"
               style={{
-                boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.4)'
+                borderColor: `${cardColor1}40`,
+                background: `linear-gradient(${cardAngle}deg, ${cardColor1}20 0%, ${cardColor2}30 100%)`,
+                boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.3)'
               }}
             >
               <button
                 onClick={() => setActiveTab('connections')}
-                style={activeTab === 'connections' ? adaptiveButtonStyle : undefined}
+                style={activeTab === 'connections' ? adaptiveButtonStyle : adaptiveSecondaryButtonStyle}
                 className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
                   activeTab === 'connections' 
                     ? 'frutiger-btn text-white shadow-xs' 
@@ -1009,7 +1194,7 @@ export function UserProfileModal({
               </button>
               <button
                 onClick={() => setActiveTab('friends')}
-                style={activeTab === 'friends' ? adaptiveButtonStyle : undefined}
+                style={activeTab === 'friends' ? adaptiveButtonStyle : adaptiveSecondaryButtonStyle}
                 className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
                   activeTab === 'friends' 
                     ? 'frutiger-btn text-white shadow-xs' 
@@ -1022,7 +1207,7 @@ export function UserProfileModal({
               </button>
               <button
                 onClick={() => setActiveTab('spaces')}
-                style={activeTab === 'spaces' ? adaptiveButtonStyle : undefined}
+                style={activeTab === 'spaces' ? adaptiveButtonStyle : adaptiveSecondaryButtonStyle}
                 className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
                   activeTab === 'spaces' 
                     ? 'frutiger-btn text-white shadow-xs' 
@@ -1048,7 +1233,7 @@ export function UserProfileModal({
                         return (
                           <div
                             key={conn.id || conn.provider}
-                            className="p-3.5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] shadow-xs flex items-center justify-between gap-3 group"
+                            className="p-3.5 rounded-2xl border shadow-xs flex items-center justify-between gap-3 group text-white" style={adaptiveCardBoxStyle}
                           >
                             <div className="flex items-center gap-3 min-w-0">
                               <div
@@ -1092,7 +1277,7 @@ export function UserProfileModal({
                     <button
                       key={friend.userId}
                       onClick={() => onMessageUser && onMessageUser(friend.userId)}
-                      className="flex items-center gap-3 p-3 bg-[var(--app-surface)] rounded-lg hover:bg-[var(--app-surface-hover)] transition-colors text-left"
+                      className="flex items-center gap-3 p-3 rounded-xl border transition-all text-left text-white" style={adaptiveCardBoxStyle}
                     >
                       <div className="relative shrink-0">
                         <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[var(--app-accent)] to-[var(--app-accent-hover)] flex items-center justify-center text-white text-sm font-bold overflow-hidden">
@@ -1115,7 +1300,7 @@ export function UserProfileModal({
               ) : (
                 <div className="space-y-2">
                   {mutualSpaces.map((space) => (
-                    <div key={space.id} className="flex items-center gap-3 p-3 bg-[var(--app-surface)] rounded-lg">
+                    <div key={space.id} className="flex items-center gap-3 p-3 rounded-xl border text-white" style={adaptiveCardBoxStyle}>
                       <div className="w-10 h-10 rounded-lg bg-[var(--app-accent)]/20 flex items-center justify-center">
                         <Hash className="w-5 h-5 text-[var(--app-accent)]" />
                       </div>

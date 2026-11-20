@@ -1,10 +1,10 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ChevronLeft, Users, Hash, Info, MessageCircle, Image as ImageIcon, Sliders, X, Bell, BellOff, Phone, Video, PhoneOff, PhoneIncoming, Volume2, Play, Square } from 'lucide-react';
+import { ChevronLeft, Users, Hash, Info, MessageCircle, Image as ImageIcon, Sliders, X, Bell, BellOff, Phone, Video, PhoneOff, PhoneIncoming, Volume2, Play, Square, Upload, Trash2, Music, Sparkles } from 'lucide-react';
 import { API_BASE } from '../../config';
 import { encryptText, encryptMessagePayload, encryptGroupMessagePayload } from '../../utils/crypto';
 import { cacheSentMessageMemory, getSentMessageMemory, saveSentMessageToDB, getLocalPublicKey } from '../../utils/db';
-import { NOTIFICATION_SOUNDS, RINGTONE_OPTIONS, getFriendCustomSounds, setFriendCustomSounds, playNotificationSound, playRingtone, stopRingtone } from '../../utils/soundEffects';
+import { NOTIFICATION_SOUNDS, RINGTONE_OPTIONS, getFriendCustomSounds, setFriendCustomSounds, playNotificationSound, playRingtone, stopRingtone, getCustomUserSounds, saveCustomUserSound, deleteCustomUserSound, type CustomUploadedSound } from '../../utils/soundEffects';
 import type { Message } from '../../types/chat';
 import type { User, ActiveContext } from '../../types/chat';
 import type { Socket } from 'socket.io-client';
@@ -124,8 +124,49 @@ export function ChatWindow({
   const [showChatAppearance, setShowChatAppearance] = useState(false);
   const [isConversationMuted, setIsConversationMuted] = useState(false);
   const [friendSound, setFriendSound] = useState('crystal');
-  const [friendRingtone, setFriendRingtone] = useState('drift');
+  const [friendRingtone, setFriendRingtone] = useState('aero-bubble');
   const [isPlayingRingtonePreview, setIsPlayingRingtonePreview] = useState(false);
+  const [customSoundsList, setCustomSoundsList] = useState<CustomUploadedSound[]>(() => getCustomUserSounds());
+  const [showUploadAudio, setShowUploadAudio] = useState(false);
+  const [uploadAudioName, setUploadAudioName] = useState('');
+  const [uploadAudioType, setUploadAudioType] = useState<'notification' | 'ringtone'>('notification');
+  const [uploadAudioError, setUploadAudioError] = useState<string | null>(null);
+  const audioFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const refreshCustomSounds = () => {
+    setCustomSoundsList(getCustomUserSounds());
+  };
+
+  const handleAudioFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadAudioError(null);
+
+    if (file.size > 8 * 1024 * 1024) {
+      setUploadAudioError('Audio file is too large (max 8MB).');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const dataUrl = event.target?.result as string;
+      if (!dataUrl) return;
+      const soundName = uploadAudioName.trim() || file.name.replace(/\.[^/.]+$/, "");
+      const newSound = saveCustomUserSound(soundName, uploadAudioType, dataUrl);
+      refreshCustomSounds();
+      if (uploadAudioType === 'notification') {
+        setFriendSound(newSound.id);
+        if (activeContext.id) setFriendCustomSounds(activeContext.id, newSound.id, friendRingtone);
+      } else {
+        setFriendRingtone(newSound.id);
+        if (activeContext.id) setFriendCustomSounds(activeContext.id, friendSound, newSound.id);
+      }
+      setShowUploadAudio(false);
+      setUploadAudioName('');
+      if (audioFileInputRef.current) audioFileInputRef.current.value = '';
+    };
+    reader.readAsDataURL(file);
+  };
 
   useEffect(() => {
     if (activeContext.id && activeContext.type === 'dms') {
@@ -1689,7 +1730,11 @@ export function ChatWindow({
             role="dialog"
             aria-modal="true"
             aria-labelledby="dm-appearance-title"
-            className="w-full max-w-md space-y-5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-panel)] p-5 text-[var(--text-primary)] shadow-2xl"
+            className="w-full max-w-md max-h-[85vh] overflow-y-auto space-y-5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-panel)] p-5 text-[var(--text-primary)] shadow-2xl scrollbar-thin scrollbar-thumb-[var(--app-accent)]/50 scrollbar-track-black/20"
+            style={{
+              scrollbarWidth: 'thin',
+              scrollbarColor: 'var(--app-accent) rgba(0,0,0,0.2)'
+            }}
             onClick={event => event.stopPropagation()}
           >
             <header className="flex items-start justify-between gap-3">
@@ -1702,20 +1747,90 @@ export function ChatWindow({
               </button>
             </header>
 
-            {/* Custom Friend Audio (Chime & Ringtone) */}
+            {/* Custom Friend Audio (Chime & Bubbly Y2K Ringtone + Custom Uploads) */}
             {activeContext.type === 'dms' && (
-              <div className="space-y-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-4">
-                <div className="flex items-center gap-2">
-                  <Volume2 className="h-4 w-4 text-[var(--app-accent)]" />
-                  <h3 className="text-sm font-semibold">Custom Friend Audio</h3>
+              <div className="space-y-3.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Volume2 className="h-4 w-4 text-[var(--app-accent)]" />
+                    <h3 className="text-sm font-semibold">Custom Friend Audio</h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowUploadAudio(prev => !prev)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-lg border border-[var(--app-accent)]/40 bg-[var(--app-accent)]/15 text-[var(--app-accent)] hover:bg-[var(--app-accent)]/25 transition-all shadow-xs cursor-pointer"
+                  >
+                    <Upload className="w-3 h-3" />
+                    {showUploadAudio ? 'Close Upload' : 'Upload Sound / Ringtone'}
+                  </button>
                 </div>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Assign a custom notification sound and call ringtone specifically for this friend instead of the universal defaults.
+
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                  Assign custom notification chimes or real bubbly Y2K ringtones specifically to this friend.
                 </p>
+
+                {/* Upload Panel */}
+                {showUploadAudio && (
+                  <div className="p-3.5 rounded-xl border border-[var(--app-accent)]/30 bg-black/30 backdrop-blur-md space-y-3 animate-in fade-in">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                        <Music className="w-3.5 h-3.5 text-[var(--app-accent)]" /> Upload Audio File
+                      </span>
+                      <span className="text-[10px] text-[var(--text-secondary)]">MP3, WAV, OGG, M4A</span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <label className="text-xs font-medium text-[var(--text-secondary)] shrink-0">Type:</label>
+                      <button
+                        type="button"
+                        onClick={() => setUploadAudioType('notification')}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all ${uploadAudioType === 'notification' ? 'bg-[var(--app-accent)] text-white shadow-xs' : 'bg-white/10 text-[var(--text-secondary)] hover:text-white'}`}
+                      >
+                        Notification Chime
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setUploadAudioType('ringtone')}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all ${uploadAudioType === 'ringtone' ? 'bg-[var(--app-accent)] text-white shadow-xs' : 'bg-white/10 text-[var(--text-secondary)] hover:text-white'}`}
+                      >
+                        Call Ringtone
+                      </button>
+                    </div>
+
+                    <input
+                      type="text"
+                      value={uploadAudioName}
+                      onChange={e => setUploadAudioName(e.target.value)}
+                      placeholder="Give it a name (e.g. My Favorite Song, Cute Chime)..."
+                      className="w-full px-3 py-1.5 rounded-lg text-xs bg-black/40 border border-[var(--app-border)] text-white focus:outline-none focus:border-[var(--app-accent)]"
+                    />
+
+                    <div className="flex items-center gap-2">
+                      <input
+                        ref={audioFileInputRef}
+                        type="file"
+                        accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac"
+                        onChange={handleAudioFileChange}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => audioFileInputRef.current?.click()}
+                        className="flex-1 py-1.5 rounded-lg border border-[var(--app-accent)]/50 bg-[var(--app-accent)] text-white text-xs font-bold hover:brightness-110 transition-all flex items-center justify-center gap-1.5 shadow-md"
+                      >
+                        <Upload className="w-3.5 h-3.5" /> Choose Audio File &amp; Save
+                      </button>
+                    </div>
+
+                    {uploadAudioError && (
+                      <p className="text-[11px] text-red-400 font-medium">{uploadAudioError}</p>
+                    )}
+                  </div>
+                )}
 
                 {/* Custom Notification Sound */}
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-[var(--text-secondary)]">Notification Sound</label>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)]">Message Notification Sound</label>
                   <div className="flex items-center gap-2">
                     <select
                       value={friendSound}
@@ -1726,16 +1841,27 @@ export function ChatWindow({
                       }}
                       className="flex-1 rounded-lg border border-[var(--border-input)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs text-[var(--text-input)]"
                     >
-                      {NOTIFICATION_SOUNDS.map(sound => (
-                        <option key={sound.id} value={sound.id}>
-                          {sound.name} — {sound.description}
-                        </option>
-                      ))}
+                      <optgroup label="Default Notification Sounds">
+                        {NOTIFICATION_SOUNDS.map(sound => (
+                          <option key={sound.id} value={sound.id}>
+                            {sound.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                      {customSoundsList.filter(s => s.type === 'notification').length > 0 && (
+                        <optgroup label="Your Uploaded Sounds">
+                          {customSoundsList.filter(s => s.type === 'notification').map(sound => (
+                            <option key={sound.id} value={sound.id}>
+                              🎵 {sound.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
                     </select>
                     <button
                       type="button"
                       onClick={() => playNotificationSound(friendSound)}
-                      className="rounded-lg border border-[var(--app-border)] bg-[var(--app-panel)] px-2.5 py-1.5 text-xs font-semibold hover:bg-[var(--app-surface-hover)] flex items-center gap-1 shadow-xs"
+                      className="rounded-lg border border-[var(--app-border)] bg-[var(--app-panel)] px-2.5 py-1.5 text-xs font-semibold hover:bg-[var(--app-surface-hover)] flex items-center gap-1 shadow-xs shrink-0"
                       title="Preview sound"
                     >
                       <Play className="h-3 w-3" /> Play
@@ -1745,7 +1871,7 @@ export function ChatWindow({
 
                 {/* Custom Ringtone */}
                 <div className="space-y-1.5 pt-2 border-t border-[var(--app-border)]/60">
-                  <label className="block text-xs font-medium text-[var(--text-secondary)]">Call Ringtone</label>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)]">Incoming Call Ringtone</label>
                   <div className="flex items-center gap-2">
                     <select
                       value={friendRingtone}
@@ -1756,11 +1882,22 @@ export function ChatWindow({
                       }}
                       className="flex-1 rounded-lg border border-[var(--border-input)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs text-[var(--text-input)]"
                     >
-                      {RINGTONE_OPTIONS.map(ring => (
-                        <option key={ring.id} value={ring.id}>
-                          {ring.name} — {ring.description}
-                        </option>
-                      ))}
+                      <optgroup label="Bubbly Y2K Ringtones">
+                        {RINGTONE_OPTIONS.map(ring => (
+                          <option key={ring.id} value={ring.id}>
+                            {ring.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                      {customSoundsList.filter(s => s.type === 'ringtone').length > 0 && (
+                        <optgroup label="Your Uploaded Ringtones">
+                          {customSoundsList.filter(s => s.type === 'ringtone').map(ring => (
+                            <option key={ring.id} value={ring.id}>
+                              🎶 {ring.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
                     </select>
                     <button
                       type="button"
@@ -1771,10 +1908,10 @@ export function ChatWindow({
                         } else {
                           playRingtone(friendRingtone);
                           setIsPlayingRingtonePreview(true);
-                          setTimeout(() => setIsPlayingRingtonePreview(false), 3000);
+                          setTimeout(() => setIsPlayingRingtonePreview(false), 3500);
                         }
                       }}
-                      className="rounded-lg border border-[var(--app-border)] bg-[var(--app-panel)] px-2.5 py-1.5 text-xs font-semibold hover:bg-[var(--app-surface-hover)] flex items-center gap-1 shadow-xs"
+                      className="rounded-lg border border-[var(--app-border)] bg-[var(--app-panel)] px-2.5 py-1.5 text-xs font-semibold hover:bg-[var(--app-surface-hover)] flex items-center gap-1 shadow-xs shrink-0"
                       title="Preview ringtone"
                     >
                       {isPlayingRingtonePreview ? <Square className="h-3 w-3 text-red-400" /> : <Play className="h-3 w-3" />}
@@ -1782,6 +1919,50 @@ export function ChatWindow({
                     </button>
                   </div>
                 </div>
+
+                {/* Manage Uploaded Sounds List */}
+                {customSoundsList.length > 0 && (
+                  <div className="pt-2 border-t border-[var(--app-border)]/60 space-y-1.5">
+                    <span className="text-[11px] font-semibold text-[var(--text-secondary)] block">Manage Your Uploads</span>
+                    <div className="space-y-1 max-h-28 overflow-y-auto pr-1">
+                      {customSoundsList.map(item => (
+                        <div key={item.id} className="flex items-center justify-between p-1.5 rounded-lg bg-[var(--app-panel)] border border-[var(--app-border)] text-xs">
+                          <span className="truncate max-w-[190px] font-medium text-[var(--text-primary)]">
+                            {item.type === 'ringtone' ? '🎶' : '🎵'} {item.name}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (item.type === 'ringtone') {
+                                  playRingtone(item.id);
+                                  setTimeout(stopRingtone, 3000);
+                                } else {
+                                  playNotificationSound(item.id);
+                                }
+                              }}
+                              className="p-1 hover:text-[var(--app-accent)]"
+                              title="Play"
+                            >
+                              <Play className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                deleteCustomUserSound(item.id);
+                                refreshCustomSounds();
+                              }}
+                              className="p-1 text-red-400 hover:text-red-300"
+                              title="Delete sound"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
             {(['dm-other-bubble', 'dm-own-bubble'] as const).map((role, index) => {
