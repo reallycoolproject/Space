@@ -478,8 +478,33 @@ export function SpaceMemberQuickProfile({
 
           <div className="mt-4 flex flex-wrap gap-2 border-t border-[var(--app-border)] pt-3">
             <button type="button" onClick={onMention} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--app-border)] px-3 py-2 text-xs font-semibold hover:bg-[var(--app-surface)] transition-colors"><AtSign size={14} />Mention</button>
-            {onMessage && <button type="button" onClick={onMessage} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--app-border)] px-3 py-2 text-xs font-semibold hover:bg-[var(--app-surface)] transition-colors"><MessageCircle size={14} />Message</button>}
-            <button type="button" onClick={onViewFullProfile} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--app-accent)] px-3 py-2 text-xs font-semibold text-white shadow hover:brightness-110 transition-all"><ExternalLink size={14} />Full profile</button>
+            {onMessage && (
+              <button
+                type="button"
+                onClick={onMessage}
+                style={hasGradient ? {
+                  background: `linear-gradient(${cardAngle}deg, ${cardColor1} 0%, ${cardColor2} 100%)`,
+                  boxShadow: `0 4px 12px ${cardColor1}40, inset 0 1px 0 rgba(255, 255, 255, 0.45)`,
+                  border: '1px solid rgba(255, 255, 255, 0.25)',
+                  color: '#ffffff'
+                } : undefined}
+                className={`inline-flex items-center gap-1.5 rounded-lg border border-[var(--app-border)] px-3 py-2 text-xs font-semibold transition-all ${hasGradient ? 'text-white' : 'hover:bg-[var(--app-surface)]'}`}
+              >
+                <MessageCircle size={14} />Message
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onViewFullProfile}
+              style={hasGradient ? {
+                background: `linear-gradient(${cardAngle}deg, ${cardColor1} 0%, ${cardColor2} 100%)`,
+                boxShadow: `0 4px 14px ${cardColor1}50, inset 0 1px 0 rgba(255, 255, 255, 0.45)`,
+                border: '1px solid rgba(255, 255, 255, 0.3)'
+              } : undefined}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--app-accent)] px-3 py-2 text-xs font-semibold text-white shadow hover:brightness-110 transition-all"
+            >
+              <ExternalLink size={14} />Full profile
+            </button>
             <button type="button" onClick={() => void copyUserId()} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--app-border)] px-3 py-2 text-xs font-semibold hover:bg-[var(--app-surface)] transition-colors"><Copy size={14} />Copy ID</button>
           </div>
         </div>

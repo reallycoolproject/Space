@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { ChevronLeft, Users, Hash, Info, MessageCircle, Image as ImageIcon, Sliders, X, Bell, BellOff, Phone, Video, PhoneOff, PhoneIncoming } from 'lucide-react';
 import { API_BASE } from '../../config';
 import { encryptText, encryptMessagePayload, encryptGroupMessagePayload } from '../../utils/crypto';
-import { cacheSentMessageMemory, saveSentMessageToDB } from '../../utils/db';
+import { cacheSentMessageMemory, saveSentMessageToDB, getLocalPublicKey } from '../../utils/db';
 import type { Message } from '../../types/chat';
 import type { User, ActiveContext } from '../../types/chat';
 import type { Socket } from 'socket.io-client';
@@ -609,9 +609,10 @@ export function ChatWindow({
           setGroupSecurityMessage('Encryption failed. Please try again.');
           return;
         }
-      } else if (recipientPubKey && user?.publicKey && privateKey) {
+      } else if (recipientPubKey && (user?.publicKey || getLocalPublicKey(user.userId)) && privateKey) {
         try {
-          const dualCipher = await encryptMessagePayload(payload, user.publicKey, recipientPubKey);
+          const senderKey = user?.publicKey || getLocalPublicKey(user.userId)!;
+          const dualCipher = await encryptMessagePayload(payload, senderKey, recipientPubKey);
           encryptedContent = JSON.stringify({ e2ee: true, r: dualCipher.ciphertextForRecipient, s: dualCipher.ciphertextForSender });
         } catch (e) {
           encryptedContent = payload;
@@ -744,9 +745,10 @@ export function ChatWindow({
         setGroupSecurityMessage('Media encryption failed. Please try again.');
         return;
       }
-    } else if (recipientPubKey && user?.publicKey && privateKey) {
+    } else if (recipientPubKey && (user?.publicKey || getLocalPublicKey(user.userId)) && privateKey) {
       try {
-        const dualCipher = await encryptMessagePayload(payload, user.publicKey, recipientPubKey);
+        const senderKey = user?.publicKey || getLocalPublicKey(user.userId)!;
+        const dualCipher = await encryptMessagePayload(payload, senderKey, recipientPubKey);
         encryptedContent = JSON.stringify({ e2ee: true, r: dualCipher.ciphertextForRecipient, s: dualCipher.ciphertextForSender });
       } catch (e) {
         console.error('Dual encryption failed, falling back to single encryption:', e);

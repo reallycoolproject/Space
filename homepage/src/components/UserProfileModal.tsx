@@ -318,6 +318,20 @@ export function UserProfileModal({
   const cardColor2 = profileData.themeGradient?.color2 || selectedProfile.themeGradient?.color2 || '#7928ca';
   const cardAngle = profileData.themeGradient?.angle ?? selectedProfile.themeGradient?.angle ?? 135;
 
+  // Adaptive buttons and accents that dynamically match the user's custom gradient theme
+  const adaptiveButtonStyle: React.CSSProperties = {
+    background: `linear-gradient(${cardAngle}deg, ${cardColor1} 0%, ${cardColor2} 100%)`,
+    boxShadow: `0 4px 14px ${cardColor1}50, inset 0 1px 0 rgba(255, 255, 255, 0.5), inset 0 -1px 0 rgba(0, 0, 0, 0.25)`,
+    border: '1px solid rgba(255, 255, 255, 0.35)',
+    color: '#ffffff'
+  };
+
+  const adaptiveSecondaryButtonStyle: React.CSSProperties = {
+    background: `linear-gradient(${cardAngle}deg, ${cardColor1}15 0%, ${cardColor2}25 100%)`,
+    boxShadow: `0 2px 8px ${cardColor1}20, inset 0 1px 0 rgba(255, 255, 255, 0.25)`,
+    border: `1px solid ${cardColor1}50`
+  };
+
   // Banner: custom image/gif if uploaded, or a glossy crystal glass overlay
   const bannerStyle = (profileData.banner || selectedProfile.banner) 
     ? { backgroundImage: `url(${profileData.banner || selectedProfile.banner})`, backgroundSize: 'cover', backgroundPosition: 'center' }
@@ -637,7 +651,8 @@ export function UserProfileModal({
                 {isOwnProfile ? (
                   <button
                     onClick={() => onOpenSavedMessages && onOpenSavedMessages()}
-                    className="flex-1 py-2 frutiger-btn frutiger-btn-primary text-white rounded text-sm font-bold transition-all"
+                    className="flex-1 py-2 frutiger-btn text-white rounded text-sm font-bold transition-all hover:brightness-105 active:scale-[0.98]"
+                    style={adaptiveButtonStyle}
                   >
                     Saved Messages
                   </button>
@@ -646,7 +661,8 @@ export function UserProfileModal({
                     {isFriend ? (
                       <button
                         onClick={() => onMessageUser && onMessageUser(selectedProfile.userId)}
-                        className="flex-1 py-2 frutiger-btn frutiger-btn-primary text-white rounded text-sm font-bold transition-all"
+                        className="flex-1 py-2 frutiger-btn text-white rounded text-sm font-bold transition-all hover:brightness-105 active:scale-[0.98]"
+                        style={adaptiveButtonStyle}
                       >
                         Message
                       </button>
@@ -655,7 +671,8 @@ export function UserProfileModal({
                         {allowOneTimeMessages && canSendOneTimeMessage ? (
                           <button
                             onClick={() => onSendOneTimeMessage && onSendOneTimeMessage(selectedProfile.userId, selectedProfile.username)}
-                            className="flex-1 py-2 frutiger-btn frutiger-btn-primary text-white rounded text-sm font-bold transition-all"
+                            className="flex-1 py-2 frutiger-btn text-white rounded text-sm font-bold transition-all hover:brightness-105 active:scale-[0.98]"
+                            style={adaptiveButtonStyle}
                           >
                             Send One-Time Message
                           </button>
@@ -685,14 +702,15 @@ export function UserProfileModal({
                     {isFriend ? (
                       <button
                         onClick={() => onRemoveFriend(selectedProfile.userId)}
-                        className="px-3 py-2 frutiger-btn frutiger-btn-danger text-white rounded text-sm font-bold transition-all"
+                        className="px-3 py-2 frutiger-btn frutiger-btn-danger text-white rounded text-sm font-bold transition-all hover:brightness-105"
                       >
                         <UserMinus className="w-4 h-4" />
                       </button>
                     ) : (
                       <button
                         onClick={() => onAddFriend(selectedProfile.userId)}
-                        className="px-3 py-2 frutiger-btn frutiger-btn-primary text-white rounded text-sm font-bold transition-all"
+                        className="px-3 py-2 frutiger-btn text-white rounded text-sm font-bold transition-all hover:brightness-105 active:scale-[0.98]"
+                        style={adaptiveButtonStyle}
                       >
                         <UserPlus className="w-4 h-4" />
                       </button>
@@ -816,9 +834,10 @@ export function UserProfileModal({
             >
               <button
                 onClick={() => setActiveTab('connections')}
+                style={activeTab === 'connections' ? adaptiveButtonStyle : undefined}
                 className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
                   activeTab === 'connections' 
-                    ? 'frutiger-btn frutiger-btn-primary text-white shadow-xs' 
+                    ? 'frutiger-btn text-white shadow-xs' 
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)]'
                 }`}
               >
@@ -828,9 +847,10 @@ export function UserProfileModal({
               </button>
               <button
                 onClick={() => setActiveTab('friends')}
+                style={activeTab === 'friends' ? adaptiveButtonStyle : undefined}
                 className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
                   activeTab === 'friends' 
-                    ? 'frutiger-btn frutiger-btn-primary text-white shadow-xs' 
+                    ? 'frutiger-btn text-white shadow-xs' 
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)]'
                 }`}
               >
@@ -840,9 +860,10 @@ export function UserProfileModal({
               </button>
               <button
                 onClick={() => setActiveTab('spaces')}
+                style={activeTab === 'spaces' ? adaptiveButtonStyle : undefined}
                 className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
                   activeTab === 'spaces' 
-                    ? 'frutiger-btn frutiger-btn-primary text-white shadow-xs' 
+                    ? 'frutiger-btn text-white shadow-xs' 
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)]'
                 }`}
               >

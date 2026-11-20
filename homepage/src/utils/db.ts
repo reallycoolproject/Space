@@ -2,7 +2,7 @@ import { arrayBufferToBase64, base64ToArrayBuffer, getSubtleCrypto } from './cry
 
 const memorySentCache = new Map<string, string>();
 const DB_NAME = 'AetherDB';
-const DB_VERSION = 4; // Increment version so onupgradeneeded guarantees creation of all object stores
+const DB_VERSION = 5; // Increment version to guarantee decrypted_messages store exists
 
 function openDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -18,6 +18,9 @@ function openDB(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains('sent_messages')) {
         db.createObjectStore('sent_messages');
       }
+      if (!db.objectStoreNames.contains('decrypted_messages')) {
+        db.createObjectStore('decrypted_messages');
+      }
     };
     request.onsuccess = (event: any) => {
       resolve(event.target.result);
@@ -31,7 +34,28 @@ function openDB(): Promise<IDBDatabase> {
   });
 }
 
-export async function savePrivateKeyToDB(userId: string, privateKey: CryptoKey): Promise<void> {
+export function saveLocalPublicKey(userId: string, publicKeyPem: string): void {
+  if (!userId || !publicKeyPem) return;
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage?.setItem(`aether_e2ee_spki_${userId}`, publicKeyPem);
+      window.sessionStorage?.setItem(`aether_e2ee_spki_${userId}`, publicKeyPem);
+    }
+  } catch {}
+}
+
+export function getLocalPublicKey(userId: string): string | null {
+  if (!userId) return null;
+  try {
+    if (typeof window !== 'undefined') {
+      return window.localStorage?.getItem(`aether_e2ee_spki_${userId}`) ||
+             window.sessionStorage?.getItem(`aether_e2ee_spki_${userId}`) || null;
+    }
+  } catch {}
+  return null;
+}
+
+export async function savePrivateKeyToDB(userId: string, privateKey: CryptoKey, publicKeyPem?: string): Promise<void> {
   if (!userId || !privateKey) return;
 
   // 1. Save to LocalStorage and SessionStorage (Synchronous & resilient across browser refresh)
@@ -45,6 +69,9 @@ export async function savePrivateKeyToDB(userId: string, privateKey: CryptoKey):
     if (typeof window !== 'undefined' && window.sessionStorage) {
       window.sessionStorage.setItem(`aether_e2ee_pkcs8_${userId}`, pkcs8Base64);
     }
+    if (publicKeyPem) {
+      saveLocalPublicKey(userId, publicKeyPem);
+    }
   } catch (err) {
     console.warn('Could not export private key to localStorage:', err);
   }
@@ -56,6 +83,9 @@ export async function savePrivateKeyToDB(userId: string, privateKey: CryptoKey):
       const tx = db.transaction('keys', 'readwrite');
       const store = tx.objectStore('keys');
       store.put(privateKey, `aether_priv_key_${userId}`);
+      if (publicKeyPem) {
+        store.put(publicKeyPem, `aether_pub_key_${userId}`);
+      }
       tx.oncomplete = () => {
         db.close();
         resolve();
@@ -73,6 +103,8 @@ export async function savePrivateKeyToDB(userId: string, privateKey: CryptoKey):
     console.warn('IndexedDB savePrivateKey error:', err);
   }
 }
+
+export const saveKeyPairToDB = savePrivateKeyToDB;
 
 export async function getPrivateKeyFromDB(userId: string): Promise<CryptoKey | null> {
   if (!userId) return null;
@@ -147,13 +179,36 @@ export function getSentMessageMemory(id: string): string | null {
   return memorySentCache.get(id) || null;
 }
 
-export async function saveSentMessageToDB(userId: string, messageId: string, plainText: string): Promise<void> {
+/**
+ * Synchronously checks if decrypted plaintext is already cached in memory or localStorage.
+ * Runs in 0ms on initial render to prevent "[Decrypting...]" flicker on page reload.
+ */
+export function getDecryptedMessageSync(userId: string, messageId: string): string | null {
+  if (!messageId) return null;
+  const mem = memorySentCache.get(messageId);
+  if (mem) return mem;
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const stored = window.localStorage.getItem(`space_dec_${userId}_${messageId}`) ||
+                     window.localStorage.getItem(`aether_msg_${userId}_${messageId}`);
+      if (stored) {
+        memorySentCache.set(messageId, stored);
+        return stored;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+export async function saveDecryptedMessageToDB(userId: string, messageId: string, plainText: string): Promise<void> {
   if (!messageId || !plainText) return;
   memorySentCache.set(messageId, plainText);
 
   // Synchronous localStorage cache for zero-delay instant restores across reloads
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(`space_dec_${userId}_${messageId}`, plainText);
       window.localStorage.setItem(`aether_msg_${userId}_${messageId}`, plainText);
     }
   } catch (e) {
@@ -163,9 +218,11 @@ export async function saveSentMessageToDB(userId: string, messageId: string, pla
   try {
     const db = await openDB();
     await new Promise<void>((resolve) => {
-      const tx = db.transaction('sent_messages', 'readwrite');
-      const store = tx.objectStore('sent_messages');
-      store.put(plainText, `aether_sent_${userId}_${messageId}`);
+      const tx = db.transaction(['sent_messages', 'decrypted_messages'], 'readwrite');
+      const store1 = tx.objectStore('sent_messages');
+      const store2 = tx.objectStore('decrypted_messages');
+      store1.put(plainText, `aether_sent_${userId}_${messageId}`);
+      store2.put(plainText, `dec_${userId}_${messageId}`);
       tx.oncomplete = () => { db.close(); resolve(); };
       tx.onerror = () => { db.close(); resolve(); };
       tx.onabort = () => { db.close(); resolve(); };
@@ -173,36 +230,42 @@ export async function saveSentMessageToDB(userId: string, messageId: string, pla
   } catch {}
 }
 
-export async function getSentMessageFromDB(userId: string, messageId: string): Promise<string | null> {
-  if (!messageId) return null;
-  const mem = memorySentCache.get(messageId);
-  if (mem) return mem;
+export const saveSentMessageToDB = saveDecryptedMessageToDB;
 
-  // Check localStorage first
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      const stored = window.localStorage.getItem(`aether_msg_${userId}_${messageId}`);
-      if (stored) {
-        memorySentCache.set(messageId, stored);
-        return stored;
-      }
-    }
-  } catch {}
+export async function getDecryptedMessageFromDB(userId: string, messageId: string): Promise<string | null> {
+  if (!messageId) return null;
+  const syncVal = getDecryptedMessageSync(userId, messageId);
+  if (syncVal) return syncVal;
 
   // Fallback to IndexedDB
   try {
     const db = await openDB();
     return new Promise((resolve) => {
-      const tx = db.transaction('sent_messages', 'readonly');
-      const store = tx.objectStore('sent_messages');
-      const getReq = store.get(`aether_sent_${userId}_${messageId}`);
-      getReq.onsuccess = () => {
-        const val = getReq.result || null;
-        db.close();
-        if (val) memorySentCache.set(messageId, val);
-        resolve(val);
+      const tx = db.transaction(['decrypted_messages', 'sent_messages'], 'readonly');
+      const store2 = tx.objectStore('decrypted_messages');
+      const getReq2 = store2.get(`dec_${userId}_${messageId}`);
+      getReq2.onsuccess = () => {
+        const val = getReq2.result;
+        if (val) {
+          db.close();
+          memorySentCache.set(messageId, val);
+          resolve(val);
+        } else {
+          const store1 = tx.objectStore('sent_messages');
+          const getReq1 = store1.get(`aether_sent_${userId}_${messageId}`);
+          getReq1.onsuccess = () => {
+            const val1 = getReq1.result || null;
+            db.close();
+            if (val1) memorySentCache.set(messageId, val1);
+            resolve(val1);
+          };
+          getReq1.onerror = () => {
+            db.close();
+            resolve(null);
+          };
+        }
       };
-      getReq.onerror = () => {
+      getReq2.onerror = () => {
         db.close();
         resolve(null);
       };
@@ -211,3 +274,5 @@ export async function getSentMessageFromDB(userId: string, messageId: string): P
     return null;
   }
 }
+
+export const getSentMessageFromDB = getDecryptedMessageFromDB;

@@ -44,6 +44,12 @@ export async function generateE2EEKeyPair(): Promise<{ publicKeyPem: string; pri
   return { publicKeyPem, privateKey: keyPair.privateKey };
 }
 
+export async function exportPublicKeyPem(publicKey: CryptoKey): Promise<string> {
+  const subtle = getSubtleCrypto();
+  const exported = await subtle.exportKey('spki', publicKey);
+  return arrayBufferToBase64(exported);
+}
+
 export async function importPublicKey(pemString: string): Promise<CryptoKey> {
   const subtle = getSubtleCrypto();
   const binaryDer = base64ToArrayBuffer(pemString);
@@ -164,67 +170,107 @@ export async function rewrapGroupPayloadForTarget(
 }
 
 export async function decryptText(base64Cipher: string, privateKey: CryptoKey, userId?: string): Promise<string> {
+  if (!base64Cipher) return '';
   const subtle = getSubtleCrypto();
-  try {
-    const envelope = JSON.parse(base64Cipher);
-    if (envelope.v === 2 && envelope.key && envelope.data && envelope.iv) {
-      try {
-        const rawKey = await subtle.decrypt(
-          { name: 'RSA-OAEP' },
-          privateKey,
-          base64ToArrayBuffer(envelope.key)
-        );
-        const aesKey = await subtle.importKey(
-          'raw',
-          rawKey,
-          { name: 'AES-GCM' },
-          false,
-          ['decrypt']
-        );
-        const decrypted = await subtle.decrypt(
-          { name: 'AES-GCM', iv: base64ToArrayBuffer(envelope.iv) },
-          aesKey,
-          base64ToArrayBuffer(envelope.data)
-        );
-        return new TextDecoder().decode(decrypted);
-      } catch (err) {
-        throw new Error('E2EE Decryption Failed: RSA/AES mismatch');
+
+  // 1. If it's not encrypted at all (regular text or plaintext JSON payload)
+  if (typeof base64Cipher === 'string' && base64Cipher.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(base64Cipher);
+      // Plaintext message with no E2EE indicators
+      if (!parsed.e2ee && !parsed.v && typeof parsed.text === 'string') {
+        return base64Cipher;
       }
-    } else if ((envelope.v === 3 || envelope.keys) && envelope.data && envelope.iv) {
-      const cleanUserId = userId ? String(userId).trim() : '';
-      let wrappedKey = cleanUserId && envelope.keys ? envelope.keys[cleanUserId] : undefined;
-      if (!wrappedKey && envelope.keys) {
-        const matched = Object.entries(envelope.keys).find(([k]) => String(k).trim() === cleanUserId);
-        if (matched) wrappedKey = matched[1] as string;
+
+      // Dual-cipher envelope: { e2ee: true, r: string, s: string }
+      if (parsed.e2ee && (parsed.r || parsed.s)) {
+        // Try sender copy first if available, else recipient, or vice versa
+        const candidates = [parsed.s, parsed.r].filter(Boolean) as string[];
+        for (const candidate of candidates) {
+          try {
+            const result = await decryptText(candidate, privateKey, userId);
+            if (result && !/[\x00-\x08\x0E-\x1F]/.test(result)) {
+              return result;
+            }
+          } catch {
+            // Continue trying the other candidate
+          }
+        }
+        throw new Error('E2EE Decryption Failed: could not decrypt dual-cipher envelope');
       }
-      if (wrappedKey) {
-        const rawKey = await subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, base64ToArrayBuffer(wrappedKey));
-        const aesKey = await subtle.importKey('raw', rawKey, { name: 'AES-GCM' }, false, ['decrypt']);
-        const decrypted = await subtle.decrypt(
-          { name: 'AES-GCM', iv: base64ToArrayBuffer(envelope.iv) },
-          aesKey,
-          base64ToArrayBuffer(envelope.data)
-        );
-        return new TextDecoder().decode(decrypted);
-      } else {
-        throw new Error('This encrypted message does not include a key for your user account.');
+
+      // v2 Envelope: AES-GCM payload with RSA-wrapped key { v: 2, e2ee: true, iv, key, data }
+      if (parsed.v === 2 && parsed.key && parsed.data && parsed.iv) {
+        try {
+          const rawKey = await subtle.decrypt(
+            { name: 'RSA-OAEP' },
+            privateKey,
+            base64ToArrayBuffer(parsed.key)
+          );
+          const aesKey = await subtle.importKey(
+            'raw',
+            rawKey,
+            { name: 'AES-GCM' },
+            false,
+            ['decrypt']
+          );
+          const decrypted = await subtle.decrypt(
+            { name: 'AES-GCM', iv: base64ToArrayBuffer(parsed.iv) },
+            aesKey,
+            base64ToArrayBuffer(parsed.data)
+          );
+          return new TextDecoder().decode(decrypted);
+        } catch (err) {
+          throw new Error('E2EE Decryption Failed: RSA/AES mismatch');
+        }
+      }
+
+      // v3 Group / Space Envelope: AES-GCM payload with multi-recipient wrapped keys { v: 3, e2ee: true, iv, keys: {}, data }
+      if ((parsed.v === 3 || parsed.keys) && parsed.data && parsed.iv) {
+        const cleanUserId = userId ? String(userId).trim() : '';
+        let wrappedKey = cleanUserId && parsed.keys ? parsed.keys[cleanUserId] : undefined;
+        if (!wrappedKey && parsed.keys) {
+          const matched = Object.entries(parsed.keys).find(([k]) => String(k).trim() === cleanUserId);
+          if (matched) wrappedKey = matched[1] as string;
+        }
+
+        // If not found by cleanUserId, check if there's only 1 key or any key matching
+        if (!wrappedKey && parsed.keys && Object.keys(parsed.keys).length === 1) {
+          wrappedKey = Object.values(parsed.keys)[0] as string;
+        }
+
+        if (wrappedKey) {
+          const rawKey = await subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, base64ToArrayBuffer(wrappedKey));
+          const aesKey = await subtle.importKey('raw', rawKey, { name: 'AES-GCM' }, false, ['decrypt']);
+          const decrypted = await subtle.decrypt(
+            { name: 'AES-GCM', iv: base64ToArrayBuffer(parsed.iv) },
+            aesKey,
+            base64ToArrayBuffer(parsed.data)
+          );
+          return new TextDecoder().decode(decrypted);
+        } else {
+          throw new Error('This encrypted message does not include a key for your user account.');
+        }
+      }
+    } catch (e: any) {
+      if (e?.message?.includes('does not include a key') || e?.message?.includes('RSA/AES mismatch') || e?.message?.includes('dual-cipher')) {
+        throw e;
       }
     }
-  } catch (e: any) {
-    if (e?.message?.includes('does not include a key') || e?.message?.includes('RSA/AES mismatch')) {
-      throw e;
-    }
-    // Fall back to v1 direct asymmetric RSA-OAEP
   }
 
-  const binaryDer = base64ToArrayBuffer(base64Cipher);
-  const decryptedBuffer = await subtle.decrypt(
-    { name: "RSA-OAEP" },
-    privateKey,
-    binaryDer
-  );
-
-  return new TextDecoder().decode(decryptedBuffer);
+  // Fall back to v1 direct asymmetric RSA-OAEP
+  try {
+    const binaryDer = base64ToArrayBuffer(base64Cipher);
+    const decryptedBuffer = await subtle.decrypt(
+      { name: "RSA-OAEP" },
+      privateKey,
+      binaryDer
+    );
+    return new TextDecoder().decode(decryptedBuffer);
+  } catch (err) {
+    throw new Error('Direct RSA decryption failed');
+  }
 }
 
 export async function encryptMessagePayload(

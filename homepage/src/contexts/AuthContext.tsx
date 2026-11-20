@@ -1,6 +1,6 @@
 import { createContext, useContext, useState, useEffect, type ReactNode } from 'react'
 import { generateE2EEKeyPair, deriveKeyFromPassword, encryptPrivateKey, decryptPrivateKey } from '../utils/crypto'
-import { getPrivateKeyFromDB, savePrivateKeyToDB } from '../utils/db'
+import { getPrivateKeyFromDB, savePrivateKeyToDB, getLocalPublicKey, saveLocalPublicKey } from '../utils/db'
 import { API_BASE } from '../config'
 
 interface User {
@@ -78,11 +78,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         timeoutPromise
       ]) as CryptoKey | null;
       
-      let pubKeyPem = ''
+      let pubKeyPem = getLocalPublicKey(userData.userId) || '';
       let newEncryptedPrivateKey = ''
       let newKeySalt = ''
       
-      // If no local key in IndexedDB, attempt to restore escrowed key if available
+      // If no local key in IndexedDB/localStorage, attempt to restore escrowed key if available
       if (!key && userData.encryptedPrivateKey && userData.keySalt && password) {
         try {
           const aesKey = await Promise.race([
@@ -94,7 +94,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             timeoutPromise
           ]) as CryptoKey;
           if (key) {
-            await savePrivateKeyToDB(userData.userId, key);
+            pubKeyPem = userData.publicKey || pubKeyPem;
+            await savePrivateKeyToDB(userData.userId, key, pubKeyPem);
           }
         } catch (error) {
           console.warn('Failed to decrypt escrowed key, will generate a fresh pair:', error);
@@ -103,15 +104,15 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       }
 
       // If still no key (new device, legacy account missing salt, failed decryption, or fresh login):
-      // ALWAYS generate a fresh, secure keypair so the user is NEVER locked out!
+      // Generate a fresh, secure keypair so the user is NEVER locked out!
       if (!key) {
         const pair = await Promise.race([
           generateE2EEKeyPair(),
           timeoutPromise
         ]) as { publicKeyPem: string; privateKey: CryptoKey };
-        key = pair.privateKey
-        pubKeyPem = pair.publicKeyPem
-        await savePrivateKeyToDB(userData.userId, key)
+        key = pair.privateKey;
+        pubKeyPem = pair.publicKeyPem;
+        await savePrivateKeyToDB(userData.userId, key, pubKeyPem);
 
         if (password) {
           const saltArray = window.crypto.getRandomValues(new Uint8Array(16));
@@ -126,43 +127,63 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             timeoutPromise
           ]) as string;
         }
-      }
-      
-      setPrivateKey(key)
-
-      // Only upload public key if the user had no public key on the server or we have a newly escrowed key
-      const shouldUploadKey = (!userData.publicKey && pubKeyPem) || Boolean(newEncryptedPrivateKey);
-      if (shouldUploadKey) {
-        const response = await fetch(`${API_BASE}/api/auth/user/public-key`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${authToken}`
-          },
-          body: JSON.stringify({
-            publicKey: pubKeyPem || undefined,
-            encryptedPrivateKey: newEncryptedPrivateKey || undefined,
-            keySalt: newKeySalt || undefined
-          })
-        })
-        const data = await response.json()
-        if (response.ok && data.ok) {
-          setUser({
-            ...userData,
-            publicKey: pubKeyPem || userData.publicKey,
-            encryptedPrivateKey: newEncryptedPrivateKey || userData.encryptedPrivateKey,
-            keySalt: newKeySalt || userData.keySalt
-          })
+      } else {
+        // If we restored a local key, ensure we have its public key synced
+        if (!pubKeyPem && userData.publicKey) {
+          pubKeyPem = userData.publicKey;
+          saveLocalPublicKey(userData.userId, pubKeyPem);
         }
       }
-      setIsPrivateKeyReady(true)
-      setKeyInitializationError(null)
+      
+      setPrivateKey(key);
+
+      // CRITICAL: Always ensure server has the exact public key matching our private key!
+      // If server is missing the public key, or if we generated a fresh keypair, or newly escrowed:
+      const shouldUploadKey = (!userData.publicKey && pubKeyPem) || 
+                              (pubKeyPem && userData.publicKey !== pubKeyPem) || 
+                              Boolean(newEncryptedPrivateKey);
+
+      if (shouldUploadKey && pubKeyPem) {
+        try {
+          const response = await fetch(`${API_BASE}/api/auth/user/public-key`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`
+            },
+            body: JSON.stringify({
+              publicKey: pubKeyPem,
+              encryptedPrivateKey: newEncryptedPrivateKey || undefined,
+              keySalt: newKeySalt || undefined
+            })
+          });
+          const data = await response.json();
+          if (response.ok && data.ok) {
+            setUser({
+              ...userData,
+              publicKey: pubKeyPem,
+              encryptedPrivateKey: newEncryptedPrivateKey || userData.encryptedPrivateKey,
+              keySalt: newKeySalt || userData.keySalt
+            });
+          }
+        } catch (uploadErr) {
+          console.warn('Could not sync public key to server:', uploadErr);
+        }
+      } else if (pubKeyPem && !userData.publicKey) {
+        setUser({
+          ...userData,
+          publicKey: pubKeyPem
+        });
+      }
+
+      setIsPrivateKeyReady(true);
+      setKeyInitializationError(null);
     } catch (err) {
-      console.error('Failed to init cipher', err)
-      setIsPrivateKeyReady(false)
-      setKeyInitializationError(err instanceof Error ? err.message : 'Secure key setup failed.')
+      console.error('Failed to init cipher', err);
+      setIsPrivateKeyReady(false);
+      setKeyInitializationError(err instanceof Error ? err.message : 'Secure key setup failed.');
     }
-  }
+  };
 
   const retryKeyInitialization = async () => {
     if (!user || !token) return

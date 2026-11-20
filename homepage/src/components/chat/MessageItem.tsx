@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Pencil, Trash2, CornerUpRight, Languages, Play, Pause, Video, FileText, Download, Smile, ShieldAlert, Unlock, Flag, X, Phone, PhoneIncoming, PhoneOff, Star, Sparkles } from 'lucide-react';
 import type { Message, Reaction, UserBadge } from '../../types/chat';
 import { decryptText } from '../../utils/crypto';
-import { getSentMessageFromDB, getSentMessageMemory } from '../../utils/db';
+import { getSentMessageFromDB, getSentMessageMemory, getDecryptedMessageSync, saveDecryptedMessageToDB } from '../../utils/db';
 import { API_BASE } from '../../config';
 import { UserBadgesList } from '../common/ProfileBadge';
 import { useCallOptional } from '../../calls/CallContext';
@@ -278,7 +278,23 @@ interface MessageItemProps {
 
 export const MessageItem = memo(function MessageItem({ message, isMine, privateKey, decryptedContent, onDelete, onForward, onReply, onEdit, onImageClick, onProfileClick, onReact, onSaveSticker, onUnblockUser, onReportUser, senderAvatar, senderBadges, senderMemberNumber, currentUserId, isUploading, painterRole, customEmojis = [] }: MessageItemProps) {
   const call = useCallOptional();
-  const [decryptedText, setDecryptedText] = useState(decryptedContent || '[Decrypting...]');
+  const [decryptedText, setDecryptedText] = useState(() => {
+    if (decryptedContent) return decryptedContent;
+    if (message.isSystemMessage) return message.content;
+    const lookupUserId = currentUserId || message.senderId;
+    const syncCached = getDecryptedMessageSync(lookupUserId, message.id) ||
+      (message.clientMsgId ? getDecryptedMessageSync(lookupUserId, message.clientMsgId) : null);
+    if (syncCached) return syncCached;
+    if (message.content && message.content.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(message.content);
+        if (!parsed.e2ee && !parsed.v && typeof parsed.text === 'string') {
+          return message.content;
+        }
+      } catch {}
+    }
+    return '[Decrypting...]';
+  });
   const [isEditing, setIsEditing] = useState(false);
   const [editValue, setEditValue] = useState('');
   const [showTranslation, setShowTranslation] = useState(false);
@@ -451,87 +467,61 @@ export const MessageItem = memo(function MessageItem({ message, isMine, privateK
       return () => { isMounted = false; };
     }
 
-    // Check synchronous memory cache first
-    const memCache = getSentMessageMemory(message.id) || (message.clientMsgId ? getSentMessageMemory(message.clientMsgId) : null);
-    if (memCache) {
-      if (isMounted) setDecryptedText(memCache);
-      return;
+    const lookupUserId = currentUserId || message.senderId;
+
+    // Check synchronous memory & localStorage cache first
+    const syncCached = getDecryptedMessageSync(lookupUserId, message.id) ||
+      (message.clientMsgId ? getDecryptedMessageSync(lookupUserId, message.clientMsgId) : null);
+    if (syncCached) {
+      if (isMounted) setDecryptedText(syncCached);
+      return () => { isMounted = false; };
     }
 
     const processContent = async () => {
-      let isE2EEWrapper = false;
-      let e2eeData: any = null;
-
-      if (message.content.startsWith('{')) {
-        try {
-          const parsed = JSON.parse(message.content);
-          if (parsed.e2ee || parsed.v === 3) {
-            isE2EEWrapper = true;
-            e2eeData = parsed;
-          }
-        } catch(e) {}
+      // Check IndexedDB cache
+      let cached = await getSentMessageFromDB(lookupUserId, message.id);
+      if (!cached && message.clientMsgId) {
+        cached = await getSentMessageFromDB(lookupUserId, message.clientMsgId);
+      }
+      if (cached) {
+        if (isMounted) setDecryptedText(cached);
+        return;
       }
 
-      if (isMine) {
-        let cached = await getSentMessageFromDB(message.senderId, message.id);
-        if (!cached && message.clientMsgId) {
-          cached = await getSentMessageFromDB(message.senderId, message.clientMsgId);
-        }
-        if (cached) {
-          if (isMounted) setDecryptedText(cached);
-          return;
-        }
-
-        // For sent messages, decrypt ciphertextForSender
-        if (isE2EEWrapper && e2eeData?.v === 3 && privateKey) {
-          try {
-            const dec = await decryptText(message.content, privateKey, currentUserId);
-            if (isMounted) setDecryptedText(dec);
+      // Check if message is already plaintext JSON
+      if (message.content && message.content.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(message.content);
+          if (!parsed.e2ee && !parsed.v && typeof parsed.text === 'string') {
+            if (isMounted) setDecryptedText(message.content);
+            void saveDecryptedMessageToDB(lookupUserId, message.id, message.content);
             return;
-          } catch(e) {}
-        }
+          }
+        } catch {}
+      }
 
-        if (isE2EEWrapper && e2eeData?.s && privateKey) {
-          try {
-            const dec = await decryptText(e2eeData.s, privateKey);
-            if (isMounted) setDecryptedText(dec);
-            return;
-          } catch(e) {}
-        }
-
-        if (message.content.startsWith('{') && !isE2EEWrapper) {
-          if (isMounted) setDecryptedText(message.content);
-          return;
-        }
-
+      if (!privateKey) {
+        // Wait for privateKey to initialize (dependency array includes privateKey)
         if (isMounted) setDecryptedText('[Decrypting...]');
         return;
       }
 
-      if (!privateKey) {
-        if (message.content.startsWith('{') && !isE2EEWrapper) {
-          if (isMounted) setDecryptedText(message.content);
-        } else {
-          if (isMounted) setDecryptedText('[Encrypted Message]');
-        }
-        return;
-      }
-
-      // For received messages, decrypt ciphertextForRecipient
-      const targetCiphertext = isE2EEWrapper && e2eeData?.v !== 3 ? e2eeData.r : message.content;
-
       try {
-        const dec = await decryptText(targetCiphertext, privateKey, currentUserId);
+        const dec = await decryptText(message.content, privateKey, lookupUserId);
         if (isMounted) {
           if (/[\x00-\x08\x0E-\x1F]/.test(dec)) {
-            setDecryptedText(message.content.startsWith('{') && !isE2EEWrapper ? message.content : '[Encrypted Message]');
+            setDecryptedText('[Encrypted Message]');
           } else {
             setDecryptedText(dec);
+            void saveDecryptedMessageToDB(lookupUserId, message.id, dec);
+            if (message.clientMsgId) {
+              void saveDecryptedMessageToDB(lookupUserId, message.clientMsgId, dec);
+            }
           }
         }
       } catch (error) {
         if (isMounted) {
-          setDecryptedText(message.content.startsWith('{') && !isE2EEWrapper ? message.content : '[Encrypted Message]');
+          setDecryptedText('[Encrypted Message]');
         }
       }
     };

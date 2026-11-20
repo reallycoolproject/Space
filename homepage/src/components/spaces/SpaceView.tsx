@@ -4,7 +4,7 @@ import type { Socket } from 'socket.io-client'
 import type { Message, User } from '../../types/chat'
 import { API_BASE } from '../../config'
 import { decryptText, encryptGroupMessagePayload, rewrapGroupMessageKeyForRecipient } from '../../utils/crypto'
-import { getSentMessageFromDB, getSentMessageMemory, saveSentMessageToDB, cacheSentMessageMemory } from '../../utils/db'
+import { getSentMessageFromDB, getSentMessageMemory, saveSentMessageToDB, cacheSentMessageMemory, getLocalPublicKey, getDecryptedMessageSync } from '../../utils/db'
 import { SpaceMemberQuickProfile } from './SpaceMemberQuickProfile'
 import { SpaceModeratorViewModal } from './SpaceModeratorViewModal'
 import { VoiceChannelStage } from '../../calls/VoiceChannelStage'
@@ -1213,7 +1213,10 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
     // Even if privateKey is still initializing, immediately load any cached messages
     void Promise.all(messages.map(async message => {
       if (message.isSystemMessage) return [message.id, message.content] as const
-      const cached = getSentMessageMemory(message.id) || await getSentMessageFromDB(user.userId, message.id)
+      const cached = getDecryptedMessageSync(user.userId, message.id) ||
+        (message.clientMsgId ? getDecryptedMessageSync(user.userId, message.clientMsgId) : null) ||
+        getSentMessageMemory(message.id) ||
+        await getSentMessageFromDB(user.userId, message.id)
       if (cached) return [message.id, cached] as const
       if (!privateKey) return [message.id, 'Decrypting…'] as const
 
@@ -1225,20 +1228,11 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
           // Legacy ciphertext is not JSON; decryptText handles its original format.
         }
         // Bot messages, Niko embeds, or non-E2EE text messages are already plaintext
-        if (envelope && (envelope.isBot || envelope.embeds || (!envelope.e2ee && typeof envelope.text === 'string'))) {
+        if (envelope && (envelope.isBot || envelope.embeds || (!envelope.e2ee && !envelope.v && typeof envelope.text === 'string'))) {
           void saveSentMessageToDB(user.userId, message.id, message.content)
           return [message.id, message.content] as const
         }
-        let ciphertext = message.content
-        if (envelope?.e2ee) {
-          if (envelope.s || envelope.r) {
-            ciphertext = message.senderId === user.userId ? envelope.s || '' : envelope.r || ''
-            if (!ciphertext) throw new Error('This message does not include an encryption key for this member.')
-          } else {
-            ciphertext = message.content
-          }
-        }
-        const plaintext = await decryptText(ciphertext, privateKey, user.userId)
+        const plaintext = await decryptText(message.content, privateKey, user.userId)
         void saveSentMessageToDB(user.userId, message.id, plaintext)
         return [message.id, plaintext] as const
       } catch {
@@ -1268,8 +1262,9 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
       }
     }
     // Always guarantee that sender's own public key is included so sender can decrypt their message
-    if (user.publicKey) {
-      recipientKeyMap[user.userId] = user.publicKey
+    const senderPubKey = user.publicKey || getLocalPublicKey(user.userId)
+    if (senderPubKey) {
+      recipientKeyMap[user.userId] = senderPubKey
     }
     setSaving(true)
     setError('')
