@@ -1,37 +1,118 @@
 import { useState } from 'react';
 import { motion } from 'framer-motion';
-import { Search, X } from 'lucide-react';
+import { Search, X, Trash2, AlertTriangle, Zap } from 'lucide-react';
 import type { User } from '../../types/chat';
 import { encryptText } from '../../utils/crypto';
 import { API_BASE } from '../../config';
-
 
 interface DeleteModalProps {
   isOpen: boolean;
   onClose: () => void;
   onConfirm: (forEveryone: boolean) => void;
   isMine: boolean;
+  messagePreview?: string;
 }
 
-export function DeleteMessageModal({ isOpen, onClose, onConfirm, isMine }: DeleteModalProps) {
+export function DeleteMessageModal({ isOpen, onClose, onConfirm, isMine, messagePreview }: DeleteModalProps) {
   if (!isOpen) return null;
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-      <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }} className="bg-[var(--app-panel)] border border-[var(--app-border)] rounded-2xl shadow-2xl p-6 max-w-sm w-full">
-        <h3 className="text-[var(--text-primary)] font-bold text-lg mb-2">Delete Message?</h3>
-        <p className="text-[var(--text-secondary)] text-sm mb-6">Are you sure you want to delete this message? This action cannot be undone.</p>
-        <div className="flex flex-col gap-3">
-          {isMine && (
-            <button onClick={() => { onConfirm(true); onClose(); }} className="w-full py-2.5 rounded-xl frutiger-btn frutiger-btn-danger text-white font-bold transition-all">
-              Delete for Everyone
-            </button>
+    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/70 backdrop-blur-md p-4 animate-in fade-in duration-150">
+      <motion.div 
+        initial={{ opacity: 0, scale: 0.92, y: 10 }} 
+        animate={{ opacity: 1, scale: 1, y: 0 }} 
+        exit={{ opacity: 0, scale: 0.92, y: 10 }}
+        transition={{ type: 'spring', damping: 25, stiffness: 350 }}
+        className="relative w-full max-w-sm rounded-2xl overflow-hidden border border-white/20 shadow-2xl flex flex-col"
+        style={{
+          background: 'linear-gradient(135deg, rgba(30, 41, 59, 0.95) 0%, rgba(15, 23, 42, 0.98) 100%)',
+          boxShadow: '0 25px 60px -15px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.35)'
+        }}
+      >
+        {/* Y2K Window Gloss Header */}
+        <div 
+          className="h-9 px-3.5 flex items-center justify-between border-b border-white/10 select-none shrink-0"
+          style={{
+            background: 'linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0.05) 50%, rgba(0, 0, 0, 0.1) 100%)',
+            boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.4)'
+          }}
+        >
+          <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-red-500/80 border border-red-400/60 shadow-xs" />
+              <span className="w-2.5 h-2.5 rounded-full bg-amber-500/80 border border-amber-400/60 shadow-xs" />
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500/80 border border-emerald-400/60 shadow-xs" />
+            </div>
+            <span className="text-[11px] font-bold text-white/90 tracking-wide uppercase ml-1 flex items-center gap-1.5">
+              <Trash2 className="w-3 h-3 text-red-400" /> Confirm Deletion
+            </span>
+          </div>
+          <button 
+            type="button"
+            onClick={onClose}
+            className="w-5 h-5 rounded-full bg-white/10 hover:bg-white/20 text-white/70 hover:text-white flex items-center justify-center transition-colors text-xs"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+
+        {/* Content Body */}
+        <div className="p-5 flex flex-col gap-4 text-white">
+          <div className="flex items-start gap-3.5">
+            <div 
+              className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border border-red-500/30"
+              style={{
+                background: 'linear-gradient(135deg, rgba(239, 68, 68, 0.25) 0%, rgba(185, 28, 28, 0.15) 100%)',
+                boxShadow: '0 4px 12px rgba(239, 68, 68, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.3)'
+              }}
+            >
+              <AlertTriangle className="w-5 h-5 text-red-400" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h3 className="font-bold text-sm text-white">Delete Message?</h3>
+              <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                Are you sure you want to delete this message? This action is permanent and cannot be undone.
+              </p>
+            </div>
+          </div>
+
+          {messagePreview && (
+            <div className="p-2.5 rounded-xl bg-black/40 border border-white/10 text-xs text-slate-300 italic truncate max-h-16 overflow-hidden">
+              "{messagePreview}"
+            </div>
           )}
-          <button onClick={() => { onConfirm(false); onClose(); }} className="w-full py-2.5 rounded-xl frutiger-btn frutiger-btn-secondary text-white font-bold transition-all">
-            Delete for Me
-          </button>
-          <button onClick={onClose} className="w-full py-2.5 rounded-xl bg-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-bold transition-colors">
-            Cancel
-          </button>
+
+          {/* Shift + Click Hint Pill */}
+          <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-500/10 border border-blue-400/20 text-[11px] text-blue-300">
+            <Zap className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+            <span><strong className="text-white">Protip:</strong> Hold <kbd className="px-1 py-0.5 rounded bg-white/20 text-white text-[10px] font-mono font-bold">Shift</kbd> + click delete to bypass this confirmation.</span>
+          </div>
+
+          {/* Action Buttons */}
+          <div className="flex flex-col gap-2 pt-1">
+            {isMine && (
+              <button 
+                type="button"
+                onClick={() => { onConfirm(true); onClose(); }} 
+                className="w-full py-2.5 rounded-xl text-white text-xs font-bold transition-all frutiger-btn frutiger-btn-danger shadow-md active:scale-[0.98]"
+              >
+                Delete for Everyone
+              </button>
+            )}
+            <button 
+              type="button"
+              onClick={() => { onConfirm(false); onClose(); }} 
+              className="w-full py-2.5 rounded-xl text-white text-xs font-bold transition-all frutiger-btn frutiger-btn-secondary border border-white/20 active:scale-[0.98]"
+            >
+              {isMine ? 'Delete for Me Only' : 'Delete Message'}
+            </button>
+            <button 
+              type="button"
+              onClick={onClose} 
+              className="w-full py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-white/5 transition-colors"
+            >
+              Cancel
+            </button>
+          </div>
         </div>
       </motion.div>
     </div>

@@ -1,9 +1,10 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ChevronLeft, Users, Hash, Info, MessageCircle, Image as ImageIcon, Sliders, X, Bell, BellOff, Phone, Video, PhoneOff, PhoneIncoming } from 'lucide-react';
+import { ChevronLeft, Users, Hash, Info, MessageCircle, Image as ImageIcon, Sliders, X, Bell, BellOff, Phone, Video, PhoneOff, PhoneIncoming, Volume2, Play, Square } from 'lucide-react';
 import { API_BASE } from '../../config';
 import { encryptText, encryptMessagePayload, encryptGroupMessagePayload } from '../../utils/crypto';
-import { cacheSentMessageMemory, saveSentMessageToDB, getLocalPublicKey } from '../../utils/db';
+import { cacheSentMessageMemory, getSentMessageMemory, saveSentMessageToDB, getLocalPublicKey } from '../../utils/db';
+import { NOTIFICATION_SOUNDS, RINGTONE_OPTIONS, getFriendCustomSounds, setFriendCustomSounds, playNotificationSound, playRingtone, stopRingtone } from '../../utils/soundEffects';
 import type { Message } from '../../types/chat';
 import type { User, ActiveContext } from '../../types/chat';
 import type { Socket } from 'socket.io-client';
@@ -122,6 +123,17 @@ export function ChatWindow({
   const [showWallpaperModal, setShowWallpaperModal] = useState(false);
   const [showChatAppearance, setShowChatAppearance] = useState(false);
   const [isConversationMuted, setIsConversationMuted] = useState(false);
+  const [friendSound, setFriendSound] = useState('crystal');
+  const [friendRingtone, setFriendRingtone] = useState('drift');
+  const [isPlayingRingtonePreview, setIsPlayingRingtonePreview] = useState(false);
+
+  useEffect(() => {
+    if (activeContext.id && activeContext.type === 'dms') {
+      const sounds = getFriendCustomSounds(activeContext.id);
+      setFriendSound(sounds.soundId);
+      setFriendRingtone(sounds.ringtoneId);
+    }
+  }, [activeContext.id, activeContext.type]);
   const activeWallpaper = getWallpaper(activeContext.id ? String(activeContext.id) : undefined);
 
   const call = useCallOptional();
@@ -860,23 +872,31 @@ export function ChatWindow({
     } catch (e) { console.error(e); }
   }, [activeContext, user]);
 
-  const handleDeleteConfirm = useCallback(async (forEveryone: boolean) => {
-    if (!deleteMessage) return;
+  const handleDeleteConfirm = useCallback(async (forEveryone: boolean, targetMsg?: Message) => {
+    const msg = targetMsg || deleteMessage;
+    if (!msg) return;
     try {
       if (forEveryone) {
-        await fetch(`${API_BASE}/api/messages/${deleteMessage.id}`, {
+        await fetch(`${API_BASE}/api/messages/${msg.id}`, {
           method: 'DELETE',
           headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
         });
+        setMessages(prev => prev.filter(m => m.id !== msg.id));
       } else {
         // Local delete for me
-        setMessages(prev => prev.filter(m => m.id !== deleteMessage.id));
+        setMessages(prev => prev.filter(m => m.id !== msg.id));
       }
     } catch (e) { console.error(e); }
     setDeleteMessage(null);
   }, [deleteMessage]);
 
-  const handleDeleteMsg = useCallback((msg: Message) => setDeleteMessage(msg), []);
+  const handleDeleteMsg = useCallback((msg: Message, bypassConfirm = false) => {
+    if (bypassConfirm) {
+      void handleDeleteConfirm(true, msg);
+    } else {
+      setDeleteMessage(msg);
+    }
+  }, [handleDeleteConfirm]);
   const handleForwardMsg = useCallback((msg: Message, txt: string) => setForwardMessage({ message: msg, text: txt }), []);
   const handleReplyMsg = useCallback((msg: Message, text: string) => setReplyingTo({ message: msg, text }), []);
   const handleImageClick = useCallback((url: string, msg: Message) => setPreviewImage({ url, message: msg }), []);
@@ -1539,6 +1559,7 @@ export function ChatWindow({
         onClose={() => setDeleteMessage(null)}
         isMine={deleteMessage?.senderId === user?.userId}
         onConfirm={handleDeleteConfirm}
+        messagePreview={deleteMessage ? getSentMessageMemory(deleteMessage.id) || undefined : undefined}
       />
       
       <ForwardMessageModal 
@@ -1674,12 +1695,95 @@ export function ChatWindow({
             <header className="flex items-start justify-between gap-3">
               <div>
                 <h2 id="dm-appearance-title" className="text-base font-bold">This conversation only</h2>
-                <p className="mt-1 text-xs text-[var(--text-secondary)]">These bubble styles override your global theme and Painter Mode for this DM.</p>
+                <p className="mt-1 text-xs text-[var(--text-secondary)]">Customize sound notifications, ringtones, and bubble styles for this conversation.</p>
               </div>
               <button type="button" onClick={() => setShowChatAppearance(false)} aria-label="Close conversation appearance" className="rounded-lg p-2 hover:bg-[var(--app-surface-hover)]">
                 <X className="h-4 w-4" />
               </button>
             </header>
+
+            {/* Custom Friend Audio (Chime & Ringtone) */}
+            {activeContext.type === 'dms' && (
+              <div className="space-y-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-4">
+                <div className="flex items-center gap-2">
+                  <Volume2 className="h-4 w-4 text-[var(--app-accent)]" />
+                  <h3 className="text-sm font-semibold">Custom Friend Audio</h3>
+                </div>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Assign a custom notification sound and call ringtone specifically for this friend instead of the universal defaults.
+                </p>
+
+                {/* Custom Notification Sound */}
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-[var(--text-secondary)]">Notification Sound</label>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={friendSound}
+                      onChange={e => {
+                        const newSound = e.target.value;
+                        setFriendSound(newSound);
+                        setFriendCustomSounds(activeContext.id!, newSound, friendRingtone);
+                      }}
+                      className="flex-1 rounded-lg border border-[var(--border-input)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs text-[var(--text-input)]"
+                    >
+                      {NOTIFICATION_SOUNDS.map(sound => (
+                        <option key={sound.id} value={sound.id}>
+                          {sound.name} — {sound.description}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => playNotificationSound(friendSound)}
+                      className="rounded-lg border border-[var(--app-border)] bg-[var(--app-panel)] px-2.5 py-1.5 text-xs font-semibold hover:bg-[var(--app-surface-hover)] flex items-center gap-1 shadow-xs"
+                      title="Preview sound"
+                    >
+                      <Play className="h-3 w-3" /> Play
+                    </button>
+                  </div>
+                </div>
+
+                {/* Custom Ringtone */}
+                <div className="space-y-1.5 pt-2 border-t border-[var(--app-border)]/60">
+                  <label className="block text-xs font-medium text-[var(--text-secondary)]">Call Ringtone</label>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={friendRingtone}
+                      onChange={e => {
+                        const newRing = e.target.value;
+                        setFriendRingtone(newRing);
+                        setFriendCustomSounds(activeContext.id!, friendSound, newRing);
+                      }}
+                      className="flex-1 rounded-lg border border-[var(--border-input)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs text-[var(--text-input)]"
+                    >
+                      {RINGTONE_OPTIONS.map(ring => (
+                        <option key={ring.id} value={ring.id}>
+                          {ring.name} — {ring.description}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isPlayingRingtonePreview) {
+                          stopRingtone();
+                          setIsPlayingRingtonePreview(false);
+                        } else {
+                          playRingtone(friendRingtone);
+                          setIsPlayingRingtonePreview(true);
+                          setTimeout(() => setIsPlayingRingtonePreview(false), 3000);
+                        }
+                      }}
+                      className="rounded-lg border border-[var(--app-border)] bg-[var(--app-panel)] px-2.5 py-1.5 text-xs font-semibold hover:bg-[var(--app-surface-hover)] flex items-center gap-1 shadow-xs"
+                      title="Preview ringtone"
+                    >
+                      {isPlayingRingtonePreview ? <Square className="h-3 w-3 text-red-400" /> : <Play className="h-3 w-3" />}
+                      {isPlayingRingtonePreview ? 'Stop' : 'Play'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
             {(['dm-other-bubble', 'dm-own-bubble'] as const).map((role, index) => {
               const style = chatStyles[activeContext.id!]?.[role] || {};
               const label = index === 0 ? 'Their messages' : 'Your messages';

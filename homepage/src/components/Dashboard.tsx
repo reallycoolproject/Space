@@ -10,6 +10,8 @@ import { ChatWindow } from './chat/ChatWindow'
 import { SpaceView } from './spaces/SpaceView'
 import { GroupChatCreationModal } from './chat/GroupChatCreationModal'
 import { UserProfileModal } from './UserProfileModal'
+import { NoteModal, type NoteData } from './NoteModal'
+import { playNotificationSound, getFriendCustomSounds } from '../utils/soundEffects'
 import { useDeviceDetection } from '../hooks/useDeviceDetection'
 import { API_BASE, SOCKET_URL } from '../config'
 import { decryptText } from '../utils/crypto'
@@ -74,6 +76,7 @@ export default function Dashboard() {
   const [socket, setSocket] = useState<Socket | null>(null)
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
   const [selectedProfile, setSelectedProfile] = useState<any | null>(null)
+  const [showNoteModal, setShowNoteModal] = useState(false)
   const [messageRequests, setMessageRequests] = useState<any[]>([])
   const [friendRequests, setFriendRequests] = useState<any[]>([])
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -99,6 +102,47 @@ export default function Dashboard() {
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const { isPainterMode } = useThemeCustomization()
+  useEffect(() => {
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      void Notification.requestPermission();
+    }
+  }, []);
+
+  const handleSaveNote = async (noteData: NoteData) => {
+    try {
+      const response = await fetch(`${API_BASE}/api/auth/user/note`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${localStorage.getItem('token')}`
+        },
+        body: JSON.stringify({
+          text: noteData.text,
+          song: noteData.song,
+          gif: noteData.gif,
+          duration: noteData.duration
+        })
+      });
+      const data = await response.json();
+      if (data.ok) {
+        await fetch(`${API_BASE}/api/auth/profile`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${localStorage.getItem('token')}`
+          },
+          body: JSON.stringify({ customActivity: noteData.text })
+        });
+        if (setUser && user) {
+          setUser({ ...user, customActivity: noteData.text, note: noteData } as any);
+        }
+        showToast('Status note updated!', 'success');
+      }
+    } catch (err) {
+      console.error('Failed to save status note:', err);
+      showToast('Could not save status note', 'error');
+    }
+  };
 
   useEffect(() => {
     if (isPainterMode) {
@@ -750,19 +794,37 @@ export default function Dashboard() {
 
       if ((user as any).status === 'dnd' || localStorage.getItem('messageNotifications') === 'false') return
       if (localStorage.getItem('soundEnabled') !== 'false') {
-        const audio = new Audio('/notification.mp3')
-        void audio.play().catch(error => console.error('Could not play notification sound:', error))
+        const customSounds = getFriendCustomSounds(notification.senderId);
+        playNotificationSound(customSounds.soundId);
       }
-      if (localStorage.getItem('desktopNotifications') === 'true' && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-        const desktop = new Notification(notification.senderName, {
-          body: notification.groupName ? `New message in ${notification.groupName}` : 'New direct message',
-          icon: '/favicon.ico'
-        })
-        desktop.onclick = () => {
-          window.focus()
-          setActiveContext({ type: notification.groupName ? 'space' : 'dms', id: notification.groupName ? notification.roomId : notification.roomId.split('_').find(id => id !== user.userId) })
-          setMainView('chat')
-          desktop.close()
+      if (typeof Notification !== 'undefined') {
+        if (Notification.permission === 'default') {
+          void Notification.requestPermission();
+        }
+        if (localStorage.getItem('desktopNotifications') !== 'false' && Notification.permission === 'granted') {
+          try {
+            const title = notification.groupName ? `${notification.senderName} in ${notification.groupName}` : (notification.senderName || 'Space');
+            const body = notification.type === 'mention' 
+              ? `Mentioned you in ${notification.groupName || 'a Space'}` 
+              : (notification.groupName ? `New message in ${notification.groupName}` : 'New direct message');
+            const desktop = new Notification(title, {
+              body,
+              icon: '/favicon.ico'
+            });
+            desktop.onclick = () => {
+              window.focus();
+              const targetId = notification.groupName 
+                ? notification.roomId 
+                : (notification.senderId || notification.roomId.split('_').find(id => id !== user.userId));
+              if (targetId) {
+                setActiveContext({ type: notification.groupName ? 'space' : 'dms', id: targetId });
+                setMainView('chat');
+              }
+              desktop.close();
+            };
+          } catch (notifErr) {
+            console.error('Could not display desktop notification:', notifErr);
+          }
         }
       }
     }
@@ -1152,6 +1214,21 @@ export default function Dashboard() {
 
         {/* Bottom User Control Bar */}
         <div ref={statusMenuRef} className="relative h-[52px] px-2 border-t border-[var(--app-border)] bg-[var(--app-surface)] flex items-center gap-2 shrink-0">
+          {/* Floating Status Note Bubble Button */}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowNoteModal(true);
+            }}
+            title={user?.customActivity || (user as any)?.note?.text || "Click to set status note"}
+            className="group relative flex items-center justify-center w-8 h-8 rounded-full bg-[var(--app-panel)] border border-[var(--app-border)] hover:border-[var(--app-accent)] hover:bg-[var(--app-surface-hover)] text-sm transition-all shadow-xs shrink-0 cursor-pointer"
+          >
+            <span className="group-hover:scale-110 transition-transform">💭</span>
+            {Boolean(user?.customActivity || (user as any)?.note?.text) && (
+              <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--app-accent)] ring-1 ring-[var(--app-surface)]" />
+            )}
+          </button>
           <button
             onClick={() => setSelectedProfile(user)}
             className="flex items-center gap-2 flex-1 p-1.5 rounded hover:bg-[var(--app-surface-hover)] transition-colors"
@@ -2043,6 +2120,16 @@ export default function Dashboard() {
           canSendOneTimeMessage={!checkCooldownForUser(selectedProfile.userId).isOnCooldown}
           allowOneTimeMessages={selectedProfile.allowOneTimeMessages !== false && selectedProfile.allowOneTimeMessages !== undefined ? selectedProfile.allowOneTimeMessages : true}
           cooldownInfo={checkCooldownForUser(selectedProfile.userId)}
+        />
+      )}
+
+            {/* Status Note Modal */}
+      {showNoteModal && (
+        <NoteModal
+          isOpen={showNoteModal}
+          onClose={() => setShowNoteModal(false)}
+          onSave={handleSaveNote}
+          existingNote={(user as any)?.note || (user?.customActivity ? { text: user.customActivity, duration: '1day' } : undefined)}
         />
       )}
 

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE } from '../config';
-import { UserPlus, UserMinus, UserX, Flag, X, Calendar, Link as LinkIcon, MoreVertical, Copy, Check, Users, Hash, Plus, Link2, ShieldCheck, ExternalLink } from 'lucide-react';
+import { UserPlus, UserMinus, UserX, Flag, X, Calendar, Link as LinkIcon, MoreVertical, Copy, Check, Users, Hash, Plus, Link2, ShieldCheck, ExternalLink, Edit3, Trash2, Palette, Sliders, Sparkles } from 'lucide-react';
 import { FloatingNote } from './FloatingNote';
 import { type NoteData } from './NoteModal';
 import { useAuth } from '../contexts/AuthContext';
@@ -10,6 +10,7 @@ import { SpaceModeratorViewModal, type SpaceModerationDetails } from './spaces/S
 import { RichPresenceCard } from './connections/RichPresenceCard';
 import { ConnectionIcon, getProviderColor } from './connections/ConnectionIcons';
 import { createPortal } from 'react-dom';
+import { SPACE_GRADIENT_PRESETS } from './SettingsModal';
 
 interface UserProfileModalProps {
   selectedProfile: any;
@@ -50,9 +51,16 @@ export function UserProfileModal({
   const [showMenu, setShowMenu] = useState(false);
   const [copied, setCopied] = useState(false);
   const [userNote, setUserNote] = useState<NoteData | null>(selectedProfile?.note || null);
-  const [isEditingNote, setIsEditingNote] = useState(false);
-  const [noteInput, setNoteInput] = useState('');
-  const [isSavingNote, setIsSavingNote] = useState(false);
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [editColor1, setEditColor1] = useState(selectedProfile?.themeGradient?.color1 || '#0099ff');
+  const [editColor2, setEditColor2] = useState(selectedProfile?.themeGradient?.color2 || '#7928ca');
+  const [editAngle, setEditAngle] = useState(selectedProfile?.themeGradient?.angle ?? 135);
+  const [editDisplayName, setEditDisplayName] = useState(selectedProfile?.displayName || selectedProfile?.username || '');
+  const [editBio, setEditBio] = useState(selectedProfile?.bio || '');
+  const [editPronouns, setEditPronouns] = useState(selectedProfile?.pronouns || '');
+  const [editBadges, setEditBadges] = useState<any[]>(selectedProfile?.badges || []);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [saveProfileError, setSaveProfileError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'connections' | 'friends' | 'spaces'>('connections');
   const [userConnections, setUserConnections] = useState<any[]>(selectedProfile?.connections || []);
   const [userActivity, setUserActivity] = useState<any>(selectedProfile?.activity || null);
@@ -92,6 +100,13 @@ export function UserProfileModal({
     setSpaceModerationDetails(null);
     setSpaceModerationError(null);
     setShowSpaceModeratorView(false);
+    setEditColor1(selectedProfile?.themeGradient?.color1 || '#0099ff');
+    setEditColor2(selectedProfile?.themeGradient?.color2 || '#7928ca');
+    setEditAngle(selectedProfile?.themeGradient?.angle ?? 135);
+    setEditDisplayName(selectedProfile?.displayName || selectedProfile?.username || '');
+    setEditBio(selectedProfile?.bio || '');
+    setEditPronouns(selectedProfile?.pronouns || '');
+    setEditBadges(selectedProfile?.badges || []);
     if (selectedProfile?.userId) {
       fetch(`${API_BASE}/api/auth/user/${selectedProfile.userId}/profile`, {
         headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
@@ -100,6 +115,15 @@ export function UserProfileModal({
         .then(data => {
           if (data.ok && data.user) {
             setProfileData((prev: any) => ({ ...prev, ...data.user }));
+            if (data.user.themeGradient) {
+              setEditColor1(data.user.themeGradient.color1 || '#0099ff');
+              setEditColor2(data.user.themeGradient.color2 || '#7928ca');
+              setEditAngle(data.user.themeGradient.angle ?? 135);
+            }
+            if (data.user.badges) setEditBadges(data.user.badges);
+            if (data.user.displayName) setEditDisplayName(data.user.displayName);
+            if (data.user.bio) setEditBio(data.user.bio);
+            if (data.user.pronouns) setEditPronouns(data.user.pronouns);
             if (data.user.note) setUserNote(data.user.note);
             if (data.user.connections) setUserConnections(data.user.connections);
             if (data.user.activity) setUserActivity(data.user.activity);
@@ -202,51 +226,37 @@ export function UserProfileModal({
     }
   };
 
-  const currentNoteText = profileData?.customActivity || userNote?.text || '';
-
-  const handleSaveInlineNote = async () => {
-    const trimmed = noteInput.trim();
-    setIsSavingNote(true);
+  const handleSaveProfileEdit = async () => {
+    setIsSavingProfile(true);
+    setSaveProfileError(null);
     try {
-      const res = await fetch(`${API_BASE}/api/auth/profile`, {
+      const response = await fetch(`${API_BASE}/api/auth/profile`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${localStorage.getItem('token')}`
         },
-        body: JSON.stringify({ customActivity: trimmed })
+        body: JSON.stringify({
+          displayName: editDisplayName,
+          bio: editBio,
+          pronouns: editPronouns,
+          themeGradient: { color1: editColor1, color2: editColor2, angle: editAngle },
+          badges: editBadges
+        })
       });
-      const data = await res.json();
-      if (data.ok && data.user) {
-        setProfileData((prev: any) => ({ ...prev, customActivity: trimmed }));
-        if (setUser && user) setUser({ ...user, customActivity: trimmed });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.message || 'Failed to update profile.');
+      if (data.user) {
+        setProfileData((prev: any) => ({ ...prev, ...data.user }));
+        if (setUser && user) {
+          setUser({ ...user, ...data.user });
+        }
       }
-      setIsEditingNote(false);
-    } catch (e) {
-      console.error('Failed to save note:', e);
+      setIsEditingProfile(false);
+    } catch (caught) {
+      setSaveProfileError(caught instanceof Error ? caught.message : 'Failed to update profile.');
     } finally {
-      setIsSavingNote(false);
-    }
-  };
-
-  const handleClearInlineNote = async () => {
-    setIsSavingNote(true);
-    try {
-      await fetch(`${API_BASE}/api/auth/profile`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${localStorage.getItem('token')}`
-        },
-        body: JSON.stringify({ customActivity: '' })
-      });
-      setProfileData((prev: any) => ({ ...prev, customActivity: '' }));
-      if (setUser && user) setUser({ ...user, customActivity: '' });
-      setIsEditingNote(false);
-    } catch (e) {
-      console.error('Failed to clear note:', e);
-    } finally {
-      setIsSavingNote(false);
+      setIsSavingProfile(false);
     }
   };
 
@@ -314,9 +324,9 @@ export function UserProfileModal({
     : profileData.spaceRoles || [];
 
   // Identity Card Dual-Color Gradient (Chosen by profile owner)
-  const cardColor1 = profileData.themeGradient?.color1 || selectedProfile.themeGradient?.color1 || '#0099ff';
-  const cardColor2 = profileData.themeGradient?.color2 || selectedProfile.themeGradient?.color2 || '#7928ca';
-  const cardAngle = profileData.themeGradient?.angle ?? selectedProfile.themeGradient?.angle ?? 135;
+  const cardColor1 = isEditingProfile ? editColor1 : (profileData.themeGradient?.color1 || selectedProfile.themeGradient?.color1 || '#0099ff');
+  const cardColor2 = isEditingProfile ? editColor2 : (profileData.themeGradient?.color2 || selectedProfile.themeGradient?.color2 || '#7928ca');
+  const cardAngle = isEditingProfile ? editAngle : (profileData.themeGradient?.angle ?? selectedProfile.themeGradient?.angle ?? 135);
 
   // Adaptive buttons and accents that dynamically match the user's custom gradient theme
   const adaptiveButtonStyle: React.CSSProperties = {
@@ -397,112 +407,9 @@ export function UserProfileModal({
               />
             </div>
 
-            {/* Avatar & Y2K Frutiger Note Bubble Section */}
+            {/* Avatar Section */}
             <div className="px-6 py-4">
               <div className="flex flex-col items-start gap-1">
-                {/* Y2K Frutiger Aero Glossy Note Bubble */}
-                {!isEditingNote && (currentNoteText || isOwnProfile) && (
-                  <div className="relative mb-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (isOwnProfile) {
-                          setIsEditingNote(true);
-                          setNoteInput(currentNoteText || '');
-                        }
-                      }}
-                      title={isOwnProfile ? "Click to change your status note" : undefined}
-                      className={`group relative max-w-[270px] text-left px-3.5 py-1.5 rounded-2xl transition-all select-none ${
-                        isOwnProfile ? 'cursor-pointer hover:scale-[1.02] hover:shadow-lg' : 'cursor-default'
-                      }`}
-                      style={{
-                        background: 'linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(225, 245, 255, 0.92) 55%, rgba(190, 230, 255, 0.95) 100%)',
-                        border: '1.5px solid rgba(255, 255, 255, 0.9)',
-                        boxShadow: '0 4px 15px rgba(0, 140, 255, 0.3), inset 0 1px 1px #ffffff',
-                        color: '#0f172a'
-                      }}
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-xs shrink-0">💭</span>
-                        <span className="text-xs font-bold truncate">
-                          {currentNoteText || (isOwnProfile ? "Share what's on your mind…" : '')}
-                        </span>
-                        {isOwnProfile && (
-                          <span className="opacity-0 group-hover:opacity-100 transition-opacity text-[11px] text-blue-600 font-bold ml-1">
-                            ✎
-                          </span>
-                        )}
-                      </div>
-                      {/* Tail pointing down toward avatar */}
-                      <div 
-                        className="absolute -bottom-1.5 left-6 w-3 h-3 rotate-45"
-                        style={{
-                          background: 'rgba(190, 230, 255, 0.95)',
-                          borderRight: '1.5px solid rgba(255, 255, 255, 0.9)',
-                          borderBottom: '1.5px solid rgba(255, 255, 255, 0.9)'
-                        }}
-                      />
-                    </button>
-                  </div>
-                )}
-
-                {/* Inline Note Editor for Profile Owner */}
-                {isEditingNote && isOwnProfile && (
-                  <div 
-                    className="p-3 rounded-2xl shadow-2xl border border-white/70 mb-2 w-full max-w-[270px] animate-in fade-in z-30"
-                    style={{
-                      background: 'linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(228, 246, 255, 0.95) 100%)',
-                      boxShadow: '0 8px 25px rgba(0, 110, 255, 0.35)',
-                      color: '#0f172a'
-                    }}
-                  >
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="text-xs font-bold text-slate-800 flex items-center gap-1">
-                        <span>💭</span> Status Note
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setIsEditingNote(false)}
-                        className="text-slate-400 hover:text-slate-700 text-xs font-bold p-0.5"
-                      >
-                        ✕
-                      </button>
-                    </div>
-                    <input
-                      type="text"
-                      value={noteInput}
-                      onChange={e => setNoteInput(e.target.value)}
-                      placeholder="Type whatever you want…"
-                      maxLength={100}
-                      autoFocus
-                      onKeyDown={e => {
-                        if (e.key === 'Enter') handleSaveInlineNote();
-                        if (e.key === 'Escape') setIsEditingNote(false);
-                      }}
-                      className="w-full px-3 py-1.5 rounded-xl border border-blue-200 bg-white text-xs text-slate-900 outline-none focus:ring-2 focus:ring-blue-400 font-medium mb-2"
-                    />
-                    <div className="flex items-center justify-between gap-1.5">
-                      {currentNoteText ? (
-                        <button
-                          type="button"
-                          onClick={handleClearInlineNote}
-                          className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-red-500 hover:bg-red-50 transition-colors"
-                        >
-                          Clear
-                        </button>
-                      ) : <span className="text-[10px] text-slate-400">{noteInput.length}/100</span>}
-                      <button
-                        type="button"
-                        disabled={isSavingNote}
-                        onClick={handleSaveInlineNote}
-                        className="px-3.5 py-1 rounded-lg text-xs font-bold text-white bg-gradient-to-r from-blue-500 to-indigo-600 shadow-md hover:brightness-110 transition-all disabled:opacity-50"
-                      >
-                        {isSavingNote ? 'Saving…' : 'Save'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
                 {/* Avatar */}
                 <div className="relative shrink-0">
                   <div className="w-20 h-20 rounded-full bg-slate-900 border-4 border-white/80 overflow-hidden shadow-2xl">
@@ -649,13 +556,36 @@ export function UserProfileModal({
               {/* Action Buttons */}
               <div className="flex gap-2">
                 {isOwnProfile ? (
-                  <button
-                    onClick={() => onOpenSavedMessages && onOpenSavedMessages()}
-                    className="flex-1 py-2 frutiger-btn text-white rounded text-sm font-bold transition-all hover:brightness-105 active:scale-[0.98]"
-                    style={adaptiveButtonStyle}
-                  >
-                    Saved Messages
-                  </button>
+                  <div className="flex gap-2 w-full">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsEditingProfile(true);
+                        setEditColor1(profileData.themeGradient?.color1 || '#0099ff');
+                        setEditColor2(profileData.themeGradient?.color2 || '#7928ca');
+                        setEditAngle(profileData.themeGradient?.angle ?? 135);
+                        setEditDisplayName(profileData.displayName || profileData.username || '');
+                        setEditBio(profileData.bio || '');
+                        setEditPronouns(profileData.pronouns || '');
+                        setEditBadges(profileData.badges || []);
+                      }}
+                      className="flex-1 py-2 frutiger-btn text-white rounded-xl text-sm font-bold transition-all hover:brightness-105 active:scale-[0.98] flex items-center justify-center gap-1.5 shadow-md"
+                      style={adaptiveButtonStyle}
+                    >
+                      <Edit3 className="w-4 h-4" />
+                      Edit Profile
+                    </button>
+                    {onOpenSavedMessages && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenSavedMessages()}
+                        className="flex-1 py-2 frutiger-btn text-white rounded-xl text-sm font-bold transition-all hover:brightness-105 active:scale-[0.98] shadow-sm"
+                        style={adaptiveSecondaryButtonStyle}
+                      >
+                        Saved Messages
+                      </button>
+                    )}
+                  </div>
                 ) : (
                   <>
                     {isFriend ? (
@@ -789,40 +719,272 @@ export function UserProfileModal({
 
         {/* Right Column: Mutual Friends/Spaces or Own Profile Showcase */}
         {isOwnProfile ? (
-          <div className="flex-1 flex flex-col p-6 overflow-y-auto space-y-5 bg-[var(--app-panel)]/50">
-            <div className="p-5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] shadow-md space-y-3">
-              <div className="flex items-center justify-between">
+          isEditingProfile ? (
+            <div className="flex-1 flex flex-col p-6 overflow-y-auto space-y-6 bg-[var(--app-panel)]/60 text-white">
+              <div className="flex items-center justify-between border-b border-white/10 pb-4">
                 <div>
-                  <h3 className="font-bold text-base text-[var(--text-primary)]">Your Community Identity</h3>
-                  <p className="text-xs text-[var(--text-secondary)]">Member #{profileData.memberNumber || user?.memberNumber || '1'} of the Space Network</p>
+                  <h3 className="font-bold text-lg text-white flex items-center gap-2">
+                    <Edit3 className="w-5 h-5 text-cyan-400" /> Edit Profile &amp; Identity Card
+                  </h3>
+                  <p className="text-xs text-white/70">
+                    Customize your dual gradient colors and manage which badges appear on your profile.
+                  </p>
                 </div>
-                {((profileData.badges && profileData.badges.length > 0) || (profileData.memberNumber && profileData.memberNumber <= 100)) && (
-                  <UserBadgesList 
-                    badges={profileData.badges} 
-                    memberNumber={profileData.memberNumber} 
-                    size="xl" 
+                <button
+                  type="button"
+                  onClick={() => setIsEditingProfile(false)}
+                  className="px-3 py-1.5 rounded-lg border border-white/20 text-xs font-semibold text-white/80 hover:bg-white/10 transition-colors"
+                >
+                  Cancel
+                </button>
+              </div>
+
+              {/* 1. Identity Card Dual Gradient */}
+              <div className="p-4 rounded-2xl border border-white/15 bg-black/30 backdrop-blur-md space-y-4">
+                <div>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-white/90 flex items-center gap-1.5 mb-1">
+                    <Palette className="w-4 h-4 text-cyan-400" /> Double Gradient Colors
+                  </h4>
+                  <p className="text-xs text-white/60">
+                    Your chosen colors style your identity card across Space for all users to see.
+                  </p>
+                </div>
+
+                {/* Presets */}
+                <div>
+                  <span className="text-[11px] font-semibold text-white/70 block mb-2">Aesthetic Presets</span>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {SPACE_GRADIENT_PRESETS.map((preset) => (
+                      <button
+                        key={preset.name}
+                        type="button"
+                        onClick={() => {
+                          setEditColor1(preset.color1);
+                          setEditColor2(preset.color2);
+                          setEditAngle(preset.angle);
+                        }}
+                        className={`p-2 rounded-xl text-left border transition-all flex items-center gap-2 ${
+                          editColor1.toLowerCase() === preset.color1.toLowerCase() &&
+                          editColor2.toLowerCase() === preset.color2.toLowerCase()
+                            ? 'border-cyan-400 ring-2 ring-cyan-400/40 bg-white/10'
+                            : 'border-white/10 hover:border-white/30 bg-white/5'
+                        }`}
+                      >
+                        <div
+                          className="w-5 h-5 rounded-lg shrink-0 shadow-sm border border-white/30"
+                          style={{ background: `linear-gradient(${preset.angle}deg, ${preset.color1}, ${preset.color2})` }}
+                        />
+                        <span className="text-xs font-semibold text-white truncate">
+                          {preset.name}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Pickers */}
+                <div className="flex gap-4 pt-2 border-t border-white/10">
+                  <div className="flex-1">
+                    <label className="block text-xs text-white/70 mb-1">Color 1 (Primary)</label>
+                    <div className="flex gap-2">
+                      <input
+                        type="color"
+                        value={editColor1}
+                        onChange={e => setEditColor1(e.target.value)}
+                        className="w-9 h-9 rounded-lg cursor-pointer border border-white/20 bg-transparent"
+                      />
+                      <input
+                        type="text"
+                        value={editColor1}
+                        onChange={e => setEditColor1(e.target.value)}
+                        className="flex-1 px-3 py-1.5 rounded-lg text-xs font-mono bg-black/40 border border-white/20 text-white"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex-1">
+                    <label className="block text-xs text-white/70 mb-1">Color 2 (Secondary)</label>
+                    <div className="flex gap-2">
+                      <input
+                        type="color"
+                        value={editColor2}
+                        onChange={e => setEditColor2(e.target.value)}
+                        className="w-9 h-9 rounded-lg cursor-pointer border border-white/20 bg-transparent"
+                      />
+                      <input
+                        type="text"
+                        value={editColor2}
+                        onChange={e => setEditColor2(e.target.value)}
+                        className="flex-1 px-3 py-1.5 rounded-lg text-xs font-mono bg-black/40 border border-white/20 text-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between text-xs text-white/70 mb-1">
+                    <span>Gradient Angle</span>
+                    <span className="font-mono">{editAngle}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="360"
+                    value={editAngle}
+                    onChange={e => setEditAngle(Number(e.target.value))}
+                    className="w-full accent-cyan-400"
                   />
+                </div>
+              </div>
+
+              {/* 2. Profile Badges (View and Remove) */}
+              <div className="p-4 rounded-2xl border border-white/15 bg-black/30 backdrop-blur-md space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-white/90 flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-amber-400" /> Your Profile Badges ({editBadges.length})
+                  </h4>
+                </div>
+                <p className="text-xs text-white/60">
+                  You can see all of your earned badges here. Click &quot;Remove&quot; on any badge to remove it from displaying on your profile.
+                </p>
+
+                {editBadges.length === 0 ? (
+                  <p className="text-xs text-white/50 italic py-2">No active badges on your profile.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {editBadges.map((badge: any, index: number) => (
+                      <div
+                        key={badge.id || badge.name || index}
+                        className="flex items-center justify-between p-2.5 rounded-xl bg-white/5 border border-white/10"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {badge.icon ? (
+                            <img src={badge.icon} alt="" className="w-7 h-7 object-contain rounded-md" />
+                          ) : (
+                            <span className="w-7 h-7 rounded-md bg-amber-400/20 border border-amber-400/40 flex items-center justify-center text-xs font-bold text-amber-300">
+                              ★
+                            </span>
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-white truncate">{badge.name}</p>
+                            {badge.description && (
+                              <p className="text-[11px] text-white/60 truncate">{badge.description}</p>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setEditBadges(prev => prev.filter((_, idx) => idx !== index))}
+                          className="px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-500/30 text-red-300 text-xs font-semibold flex items-center gap-1 transition-colors"
+                          title="Remove badge from profile"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Remove
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
-              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                Your badges are proudly displayed on your profile. The OG Badge is exclusive to the first 100 members of Space.
-              </p>
-            </div>
 
-            <div className="p-5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] shadow-md space-y-3">
-              <h4 className="text-xs font-bold text-[var(--text-secondary)] uppercase tracking-wider">Account Details</h4>
-              <div className="grid grid-cols-2 gap-3 text-xs">
-                <div className="p-3 rounded-xl bg-[var(--app-panel)] border border-[var(--app-border)]">
-                  <span className="text-[var(--text-secondary)] block">Registered</span>
-                  <span className="font-bold text-[var(--text-primary)]">{joinedDate}</span>
+              {/* 3. Display Name, Pronouns & Bio */}
+              <div className="p-4 rounded-2xl border border-white/15 bg-black/30 backdrop-blur-md space-y-3">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-white/90">
+                  Profile Details
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-white/70 mb-1">Display Name</label>
+                    <input
+                      type="text"
+                      value={editDisplayName}
+                      onChange={e => setEditDisplayName(e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-lg text-xs bg-black/40 border border-white/20 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-white/70 mb-1">Pronouns</label>
+                    <input
+                      type="text"
+                      value={editPronouns}
+                      onChange={e => setEditPronouns(e.target.value)}
+                      placeholder="e.g. he/him, they/them"
+                      className="w-full px-3 py-1.5 rounded-lg text-xs bg-black/40 border border-white/20 text-white"
+                    />
+                  </div>
                 </div>
-                <div className="p-3 rounded-xl bg-[var(--app-panel)] border border-[var(--app-border)]">
-                  <span className="text-[var(--text-secondary)] block">Status</span>
-                  <span className="font-bold text-green-400 capitalize">{userStatus}</span>
+                <div>
+                  <label className="block text-xs text-white/70 mb-1">Bio / About Me</label>
+                  <textarea
+                    rows={2}
+                    value={editBio}
+                    onChange={e => setEditBio(e.target.value)}
+                    maxLength={300}
+                    className="w-full px-3 py-1.5 rounded-lg text-xs bg-black/40 border border-white/20 text-white resize-none"
+                  />
+                </div>
+              </div>
+
+              {saveProfileError && (
+                <div className="p-2.5 rounded-xl bg-red-500/20 border border-red-500/40 text-red-300 text-xs font-medium">
+                  {saveProfileError}
+                </div>
+              )}
+
+              {/* Save & Cancel */}
+              <div className="flex items-center justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsEditingProfile(false)}
+                  className="px-4 py-2 rounded-xl border border-white/20 text-xs font-bold text-white hover:bg-white/10 transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingProfile}
+                  onClick={handleSaveProfileEdit}
+                  className="px-5 py-2 rounded-xl text-xs font-bold text-white frutiger-btn flex items-center gap-1.5 shadow-lg disabled:opacity-50"
+                  style={adaptiveButtonStyle}
+                >
+                  {isSavingProfile ? 'Saving…' : 'Save Changes'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex-1 flex flex-col p-6 overflow-y-auto space-y-5 bg-[var(--app-panel)]/50">
+              <div className="p-5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] shadow-md space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="font-bold text-base text-[var(--text-primary)]">Your Community Identity</h3>
+                    <p className="text-xs text-[var(--text-secondary)]">Member #{profileData.memberNumber || user?.memberNumber || '1'} of the Space Network</p>
+                  </div>
+                  {((profileData.badges && profileData.badges.length > 0) || (profileData.memberNumber && profileData.memberNumber <= 100)) && (
+                    <UserBadgesList 
+                      badges={profileData.badges} 
+                      memberNumber={profileData.memberNumber} 
+                      size="xl" 
+                    />
+                  )}
+                </div>
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                  Your badges are proudly displayed on your profile. The OG Badge is exclusive to the first 100 members of Space.
+                </p>
+              </div>
+
+              <div className="p-5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] shadow-md space-y-3">
+                <h4 className="text-xs font-bold text-[var(--text-secondary)] uppercase tracking-wider">Account Details</h4>
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="p-3 rounded-xl bg-[var(--app-panel)] border border-[var(--app-border)]">
+                    <span className="text-[var(--text-secondary)] block">Registered</span>
+                    <span className="font-bold text-[var(--text-primary)]">{joinedDate}</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[var(--app-panel)] border border-[var(--app-border)]">
+                    <span className="text-[var(--text-secondary)] block">Status</span>
+                    <span className="font-bold text-green-400 capitalize">{userStatus}</span>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
+          )
         ) : (
           <div className="flex-1 flex flex-col">
             {/* Navigation Tabs */}

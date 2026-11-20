@@ -1859,7 +1859,7 @@ router.post('/conversations/:roomId/decline', requireAuth, async (req: any, res:
 // Update user profile settings
 const updateProfileHandler = async (req: any, res: any) => {
   try {
-    const { displayName, pronouns, bio, avatar, banner, themeGradient, customActivity } = req.body;
+    const { displayName, pronouns, bio, avatar, banner, themeGradient, customActivity, badges } = req.body;
     const currentUser = await User.findById(req.user.id);
     if (!currentUser) return res.status(404).json({ ok: false, message: 'User not found' });
 
@@ -1870,6 +1870,7 @@ const updateProfileHandler = async (req: any, res: any) => {
     if (banner !== undefined) (currentUser as any).banner = banner;
     if (themeGradient !== undefined) currentUser.themeGradient = themeGradient;
     if (customActivity !== undefined) currentUser.customActivity = customActivity;
+    if (badges !== undefined) currentUser.badges = badges;
 
     await currentUser.save();
     const updatedUser = await User.findById(req.user.id).select(

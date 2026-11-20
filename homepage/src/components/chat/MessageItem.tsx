@@ -257,7 +257,7 @@ interface MessageItemProps {
   decryptedContent?: string;
   isMine: boolean;
   privateKey: CryptoKey | null;
-  onDelete: (message: Message) => void;
+  onDelete: (message: Message, bypassConfirm?: boolean) => void;
   onForward: (message: Message, decryptedText: string) => void;
   onReply?: (message: Message, decryptedText: string) => void;
   onEdit: (message: Message, newText: string) => void;
@@ -912,7 +912,11 @@ export const MessageItem = memo(function MessageItem({ message, isMine, privateK
             </button>
           )}
           {isMine && (
-            <button onClick={() => onDelete(message)} className="p-1.5 rounded-full hover:bg-red-500/20 transition-colors" title="Delete">
+            <button 
+              onClick={(e) => onDelete(message, e.shiftKey)} 
+              className="p-1.5 rounded-full hover:bg-red-500/20 transition-colors" 
+              title="Delete (Hold Shift to bypass confirmation)"
+            >
               <Trash2 className="w-4 h-4" />
             </button>
           )}

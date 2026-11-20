@@ -23,6 +23,7 @@ import {
 
 import { EmojiGifPicker } from '../chat/EmojiGifPicker'
 import { NikoStudioModal } from './NikoStudioModal'
+import { DeleteMessageModal } from '../chat/CustomModals'
 import { NikoEmbedCard, NikoActionRows } from './NikoEmbedCard'
 import { NikoSlashCommandMenu, type SlashCommandDef } from './NikoSlashCommandMenu'
 
@@ -273,6 +274,7 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
   const [slashMenuOpen, setSlashMenuOpen] = useState(false)
   const [slashCommandQuery, setSlashCommandQuery] = useState('')
   const [replyTarget, setReplyTarget] = useState<Message | null>(null)
+  const [deleteTargetMessage, setDeleteTargetMessage] = useState<Message | null>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const [threadTitle, setThreadTitle] = useState('')
   const [forumPostTags, setForumPostTags] = useState<string[]>([])
@@ -1474,8 +1476,11 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
     }
   }
 
-  const deleteSpaceMessage = async (message: Message) => {
-    if (!window.confirm('Delete this message? This cannot be undone.')) return
+  const deleteSpaceMessage = async (message: Message, bypassConfirm = false) => {
+    if (!bypassConfirm) {
+      setDeleteTargetMessage(message);
+      return;
+    }
     try {
       const response = await fetch(`${API_BASE}/api/messages/${message.id}`, { method: 'DELETE', headers: authHeaders() })
       const data = await response.json()
@@ -1489,6 +1494,8 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
       setReplyTarget(previous => previous?.id === message.id ? null : previous)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Could not delete this message.')
+    } finally {
+      setDeleteTargetMessage(null);
     }
   }
 
@@ -2329,7 +2336,7 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
                 onViewProfile={onViewProfile ? showSpaceProfile : undefined}
                 onQuickProfile={showSpaceQuickProfile}
                 onReply={!rolePreviewActive && !activeThread.archived && !activeThread.locked && can(channelPermissions, 'SEND_MESSAGES_IN_THREADS') ? setReplyTarget : undefined}
-                onDelete={!rolePreviewActive ? message => void deleteSpaceMessage(message) : undefined}
+                onDelete={!rolePreviewActive ? (message, bypassConfirm) => void deleteSpaceMessage(message, bypassConfirm) : undefined}
                 canDelete={!rolePreviewActive ? message => message.senderId === user.userId || can(channelPermissions, 'MANAGE_MESSAGES') : undefined}
                 onCopy={message => void copySpaceMessage(message)}
               />}
@@ -2364,7 +2371,7 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
                 onViewProfile={onViewProfile ? showSpaceProfile : undefined}
                 onQuickProfile={showSpaceQuickProfile}
                 onReply={!rolePreviewActive && can(channelPermissions, 'SEND_MESSAGES') ? setReplyTarget : undefined}
-                onDelete={!rolePreviewActive ? message => void deleteSpaceMessage(message) : undefined}
+                onDelete={!rolePreviewActive ? (message, bypassConfirm) => void deleteSpaceMessage(message, bypassConfirm) : undefined}
                 canDelete={!rolePreviewActive ? message => message.senderId === user.userId || can(channelPermissions, 'MANAGE_MESSAGES') : undefined}
                 onCopy={message => void copySpaceMessage(message)}
                 threads={threads}
@@ -3578,6 +3585,17 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
           }}
         />
       )}
+
+      {/* Y2K Custom Delete Confirmation Modal */}
+      <DeleteMessageModal
+        isOpen={!!deleteTargetMessage}
+        onClose={() => setDeleteTargetMessage(null)}
+        isMine={deleteTargetMessage?.senderId === user.userId}
+        onConfirm={() => {
+          if (deleteTargetMessage) void deleteSpaceMessage(deleteTargetMessage, true)
+        }}
+        messagePreview={deleteTargetMessage ? getMessagePreview(decrypted[deleteTargetMessage.id] || '') : undefined}
+      />
     </div>
   )
 }
@@ -3753,7 +3771,7 @@ function MessageList({
   onViewProfile?: (member: SpaceMember) => void
   onQuickProfile?: (member: SpaceMember, event: { clientX: number; clientY: number }) => void
   onReply?: (message: Message) => void
-  onDelete?: (message: Message) => void
+  onDelete?: (message: Message, bypassConfirm?: boolean) => void
   canDelete?: (message: Message) => boolean
   onCopy?: (message: Message) => void
   threads?: SpaceThread[]
@@ -3830,7 +3848,15 @@ function MessageList({
         {menuMessageId === message.id && <div className="absolute right-0 top-full mt-1 min-w-44 overflow-hidden rounded-lg border border-[var(--app-border)] bg-[var(--app-panel)] p-1 shadow-xl">
           {onCopy && <button onClick={() => { onCopy(message); setMenuMessageId('') }} className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs hover:bg-[var(--app-surface-hover)]"><Copy size={14} />Copy message text</button>}
           {onStartThread && <button onClick={() => { onStartThread(message); setMenuMessageId('') }} className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs hover:bg-[var(--app-surface-hover)]"><MessageSquare size={14} />Start a thread</button>}
-          {canDelete?.(message) && onDelete && <button onClick={() => { onDelete(message); setMenuMessageId('') }} className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs text-red-400 hover:bg-red-500/10"><Trash2 size={14} />Delete message</button>}
+          {canDelete?.(message) && onDelete && (
+            <button 
+              onClick={(e) => { onDelete(message, e.shiftKey); setMenuMessageId('') }} 
+              className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs text-red-400 hover:bg-red-500/10"
+              title="Delete message (Hold Shift to bypass confirmation)"
+            >
+              <Trash2 size={14} />Delete message
+            </button>
+          )}
         </div>}
       </div>}
     </article>
