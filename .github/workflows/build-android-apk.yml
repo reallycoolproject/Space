@@ -75,7 +75,7 @@ jobs:
 
       - name: Generate Tauri app icons from logo
         working-directory: homepage
-        run: npx tauri icon public/logo.png
+        run: npx tauri icon public/logo.png --fit contain
 
       - name: Initialize Tauri Android project
         working-directory: homepage
