@@ -45,15 +45,12 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: |
-            platform-tools
-            platforms;android-36
-            build-tools;36.0.0
-            ndk;27.0.12077973
+          packages: platform-tools
 
-      - name: Accept Android SDK licenses and export NDK_HOME
+      - name: Install Android NDK, SDK Platform 36, and export NDK_HOME
         run: |
           yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973"
           echo "NDK_HOME=${ANDROID_HOME}/ndk/27.0.12077973" >> "$GITHUB_ENV"
 
       - name: Setup Rust stable with Android targets
