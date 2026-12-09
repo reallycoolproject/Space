@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarDays, Hash, Headphones, Plus, Settings, Send, Users, Copy, Shield, X, Smile, Sticker, MessageSquare, Archive, Lock, Unlock, Trash2, ArrowUp, ArrowDown, Search, Server, ShieldCheck, UserRound, Sparkles, Link2, Ban, ImagePlus, Menu, CornerUpLeft, AtSign, ExternalLink, CopyCheck, MoreHorizontal, GripVertical, Mic, ChevronDown, Volume2, Megaphone, Clock, UserMinus, ShieldAlert, Check, Bell, LogOut, Crown, Edit3, Bot, History, ScrollText } from 'lucide-react'
+import { CalendarDays, Hash, Headphones, Plus, Settings, Send, Users, Copy, Shield, X, Smile, Sticker, MessageSquare, Archive, Lock, Unlock, Trash2, ArrowUp, ArrowDown, Search, Server, ShieldCheck, UserRound, Sparkles, Link2, Ban, ImagePlus, Menu, CornerUpLeft, AtSign, ExternalLink, CopyCheck, MoreHorizontal, GripVertical, Mic, ChevronDown, Volume2, Megaphone, Clock, UserMinus, ShieldAlert, Check, Bell, LogOut, Crown, Edit3, Bot, History, ScrollText, Pin, Star } from 'lucide-react'
 import type { Socket } from 'socket.io-client'
 import type { Message, User } from '../../types/chat'
 import { API_BASE } from '../../config'
@@ -26,6 +26,8 @@ import { NikoStudioModal } from './NikoStudioModal'
 import { DeleteMessageModal } from '../chat/CustomModals'
 import { NikoEmbedCard, NikoActionRows } from './NikoEmbedCard'
 import { NikoSlashCommandMenu, type SlashCommandDef } from './NikoSlashCommandMenu'
+import { PinnedPanel, type PinnedPanelItem } from '../common/PinnedPanel'
+import { getChannelPins, getSavedMessages, pinToChannel, removeSavedMessage, saveMessage, unpinFromChannel, type ChannelPinItem } from '../../utils/pins'
 
 const PERMISSIONS = [
   ['VIEW_CHANNEL', 'View channels', 'See channels and read their conversations.'],
@@ -55,7 +57,9 @@ const PERMISSIONS = [
   ['CREATE_EVENTS', 'Create events', 'Schedule events for Space members.'],
   ['MANAGE_EVENTS', 'Manage events', 'Edit and cancel events created by others.'],
   ['MANAGE_WEBHOOKS', 'Manage webhooks', 'Configure automated posting integrations.'],
-  ['MODERATE_MEMBERS', 'Moderate members', 'Timeout members and review moderation details.']
+  ['MODERATE_MEMBERS', 'Moderate members', 'Timeout members and review moderation details.'],
+  ['USE_EXTERNAL_EMOJIS', 'Use external emojis', 'Use custom emojis from other Spaces they are a member of.'],
+  ['SEND_STICKERS', 'Send stickers', 'Send stickers and artwork in conversations.']
 ] as const
 type PermissionKey = typeof PERMISSIONS[number][0]
 const PERMISSION_BITS = Object.fromEntries(PERMISSIONS.map(([key], index) => [key, 1 << index])) as Record<PermissionKey, number>
@@ -63,7 +67,7 @@ const can = (permissions: number, key: keyof typeof PERMISSION_BITS) => Boolean(
 const ALL_PERMISSION_BITS = Object.values(PERMISSION_BITS).reduce((all, bit) => all | bit, 0)
 const PERMISSION_GROUPS: Array<{ title: string; description: string; keys: PermissionKey[] }> = [
   { title: 'Space access', description: 'What members can see and share across the Space.', keys: ['VIEW_CHANNEL', 'READ_MESSAGE_HISTORY', 'CREATE_INVITE'] },
-  { title: 'Messages & media', description: 'Posting, reactions, attachments, and moderation.', keys: ['SEND_MESSAGES', 'ADD_REACTIONS', 'ATTACH_FILES', 'EMBED_LINKS', 'MENTION_EVERYONE', 'MANAGE_MESSAGES'] },
+  { title: 'Messages & media', description: 'Posting, reactions, attachments, and moderation.', keys: ['SEND_MESSAGES', 'ADD_REACTIONS', 'USE_EXTERNAL_EMOJIS', 'SEND_STICKERS', 'ATTACH_FILES', 'EMBED_LINKS', 'MENTION_EVERYONE', 'MANAGE_MESSAGES'] },
   { title: 'Threads & events', description: 'Discussions, forum threads, and scheduled events.', keys: ['CREATE_PUBLIC_THREADS', 'CREATE_PRIVATE_THREADS', 'SEND_MESSAGES_IN_THREADS', 'MANAGE_THREADS', 'CREATE_EVENTS', 'MANAGE_EVENTS'] },
   { title: 'Members & roles', description: 'Member names, role access, and moderation tools.', keys: ['CHANGE_NICKNAME', 'MANAGE_NICKNAMES', 'KICK_MEMBERS', 'BAN_MEMBERS', 'MODERATE_MEMBERS', 'MANAGE_ROLES'] },
   { title: 'Space management', description: 'Channels, custom art, integrations, and administration.', keys: ['MANAGE_CHANNELS', 'MANAGE_EMOJIS_AND_STICKERS', 'MANAGE_SPACE', 'MANAGE_WEBHOOKS', 'ADMINISTRATOR'] },
@@ -267,6 +271,14 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
   const [invites, setInvites] = useState<SpaceInvite[]>([])
   const [bans, setBans] = useState<Array<{ userId: string; username: string; displayName?: string; reason: string; bannedAt?: string | null }>>([])
   const [decrypted, setDecrypted] = useState<Record<string, string>>({})
+  const [channelPins, setChannelPins] = useState<ChannelPinItem[]>([])
+  const [privatePinnedIds, setPrivatePinnedIds] = useState<Set<string>>(new Set())
+  const [starredIds, setStarredIds] = useState<Set<string>>(new Set())
+  const [pinsPanelOpen, setPinsPanelOpen] = useState(false)
+  const [privatePinsPanelOpen, setPrivatePinsPanelOpen] = useState(false)
+  const [starsPanelOpen, setStarsPanelOpen] = useState(false)
+  const [savedItems, setSavedItems] = useState<Array<{ id: string; messageId: string; roomId: string; kind: 'pin' | 'star'; preview: string; senderName: string; roomLabel: string; spaceId?: string; channelId?: string; threadId?: string; createdAt: string }>>([])
+  const [pinBusyId, setPinBusyId] = useState('')
   const [draft, setDraft] = useState('')
   const [draftCursor, setDraftCursor] = useState(0)
   const [activeMentionIndex, setActiveMentionIndex] = useState(0)
@@ -276,6 +288,9 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
   const [replyTarget, setReplyTarget] = useState<Message | null>(null)
   const [deleteTargetMessage, setDeleteTargetMessage] = useState<Message | null>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
+  const [channelTypingUsers, setChannelTypingUsers] = useState<Record<string, { username: string; timestamp: number }>>({})
+  const spaceTypingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const isSpaceTypingRef = useRef(false)
   const [threadTitle, setThreadTitle] = useState('')
   const [forumPostTags, setForumPostTags] = useState<string[]>([])
   const [eventName, setEventName] = useState('')
@@ -585,6 +600,7 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
     setSelectedChannelId(visibleChannels.find(channel => channel.type !== 'voice')?.id || visibleChannels[0]?.id || '')
   }, [rolePreviewActive, selectedChannelId, visibleChannels])
   const isAdministrator = !rolePreviewActive && (can(rolePermissionsForUser, 'ADMINISTRATOR') || space?.ownerId === user.userId)
+  const canManageMessages = !rolePreviewActive && (isAdministrator || can(channelPermissions, 'MANAGE_MESSAGES'))
   const canManageSpace = !rolePreviewActive && (isAdministrator || can(rolePermissionsForUser, 'MANAGE_SPACE'))
   const canManageChannels = !rolePreviewActive && (isAdministrator || can(rolePermissionsForUser, 'MANAGE_CHANNELS'))
   const canManageRoles = !rolePreviewActive && (isAdministrator || can(rolePermissionsForUser, 'MANAGE_ROLES'))
@@ -1121,6 +1137,81 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
     ? activeThread ? `space:${spaceId}:${selectedChannel.id}:${activeThread.id}` : `space:${spaceId}:${selectedChannel.id}`
     : ''
 
+  const stopSpaceTyping = useCallback(() => {
+    if (isSpaceTypingRef.current && socket && channelRoomId) {
+      isSpaceTypingRef.current = false
+      if (spaceTypingTimeoutRef.current) clearTimeout(spaceTypingTimeoutRef.current)
+      socket.emit('typing:stop', { roomId: channelRoomId })
+    }
+  }, [channelRoomId, socket])
+
+  const handleTypingChange = useCallback((text: string) => {
+    if (!socket || !channelRoomId) return
+    if (text.trim().length > 0) {
+      if (!isSpaceTypingRef.current) {
+        isSpaceTypingRef.current = true
+        socket.emit('typing:start', { roomId: channelRoomId })
+      }
+      if (spaceTypingTimeoutRef.current) clearTimeout(spaceTypingTimeoutRef.current)
+      spaceTypingTimeoutRef.current = setTimeout(() => {
+        if (isSpaceTypingRef.current && socket && channelRoomId) {
+          isSpaceTypingRef.current = false
+          socket.emit('typing:stop', { roomId: channelRoomId })
+        }
+      }, 2000)
+    } else {
+      stopSpaceTyping()
+    }
+  }, [channelRoomId, socket, stopSpaceTyping])
+
+  useEffect(() => {
+    setChannelTypingUsers({})
+    stopSpaceTyping()
+  }, [channelRoomId, stopSpaceTyping])
+
+  useEffect(() => {
+    if (!socket || !channelRoomId) return
+    const handleTypingIndicator = (data: { userId: string; username: string; isTyping: boolean }) => {
+      if (!data || data.userId === user.userId) return
+      setChannelTypingUsers(prev => {
+        if (!data.isTyping) {
+          if (!prev[data.userId]) return prev
+          const next = { ...prev }
+          delete next[data.userId]
+          return next
+        }
+        return {
+          ...prev,
+          [data.userId]: { username: data.username, timestamp: Date.now() }
+        }
+      })
+    }
+
+    socket.on('typing:indicator', handleTypingIndicator)
+    return () => {
+      socket.off('typing:indicator', handleTypingIndicator)
+    }
+  }, [socket, channelRoomId, user.userId])
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const now = Date.now()
+      setChannelTypingUsers(prev => {
+        let changed = false
+        const next: Record<string, { username: string; timestamp: number }> = {}
+        for (const [uid, info] of Object.entries(prev)) {
+          if (now - info.timestamp < 3000) {
+            next[uid] = info
+          } else {
+            changed = true
+          }
+        }
+        return changed ? next : prev
+      })
+    }, 1500)
+    return () => clearInterval(interval)
+  }, [])
+
   useEffect(() => {
     setReplyTarget(null)
     setMentionSuggestionsOpen(true)
@@ -1171,6 +1262,151 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
       document.getElementById(`space-message-${initialMessageId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
     })
   }, [initialMessageId, messages])
+
+  const channelLabel = selectedChannel ? `${space?.name || 'Space'} · #${selectedChannel.name}` : (space?.name || 'Space channel')
+
+  const loadChannelPins = useCallback(async () => {
+    if (!channelRoomId) {
+      setChannelPins([])
+      return
+    }
+    try {
+      setChannelPins(await getChannelPins(channelRoomId))
+    } catch (caught) {
+      console.error('Could not load pinned messages', caught)
+    }
+  }, [channelRoomId])
+
+  const loadSavedForChannel = useCallback(async () => {
+    if (!channelRoomId) {
+      setPrivatePinnedIds(new Set())
+      setStarredIds(new Set())
+      setSavedItems([])
+      return
+    }
+    try {
+      const items = await getSavedMessages(undefined, channelRoomId)
+      setPrivatePinnedIds(new Set(items.filter(item => item.kind === 'pin').map(item => item.messageId)))
+      setStarredIds(new Set(items.filter(item => item.kind === 'star').map(item => item.messageId)))
+      setSavedItems(items)
+    } catch (caught) {
+      console.error('Could not load saved messages', caught)
+    }
+  }, [channelRoomId])
+
+  useEffect(() => {
+    void loadChannelPins()
+    void loadSavedForChannel()
+  }, [loadChannelPins, loadSavedForChannel])
+
+  useEffect(() => {
+    if (!socket) return
+    const handlePinsUpdated = (payload: { roomId?: string; spaceId?: string; channelId?: string }) => {
+      if (payload.roomId === channelRoomId || (!payload.roomId && payload.channelId === selectedChannel?.id)) {
+        void loadChannelPins()
+      }
+    }
+    const handleSavedUpdated = () => { void loadSavedForChannel() }
+    socket.on('space:pins-updated', handlePinsUpdated)
+    socket.on('saved:messages-updated', handleSavedUpdated)
+    return () => {
+      socket.off('space:pins-updated', handlePinsUpdated)
+      socket.off('saved:messages-updated', handleSavedUpdated)
+    }
+  }, [channelRoomId, loadChannelPins, loadSavedForChannel, selectedChannel?.id, socket])
+
+  const jumpToSpaceMessage = useCallback(async (messageId: string) => {
+    setPinsPanelOpen(false)
+    setPrivatePinsPanelOpen(false)
+    setStarsPanelOpen(false)
+    const scroll = () => document.getElementById(`space-message-${messageId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    if (messages.some(message => message.id === messageId)) {
+      requestAnimationFrame(scroll)
+      return
+    }
+    if (!channelRoomId) return
+    try {
+      const response = await fetch(`${API_BASE}/api/messages/${encodeURIComponent(channelRoomId)}?around=${encodeURIComponent(messageId)}`, { headers: authHeaders() })
+      const data = await response.json()
+      if (!response.ok || !data.ok) throw new Error(data.message || 'Could not load that message.')
+      setMessages(data.messages)
+      setTimeout(scroll, 220)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not jump to that message.')
+    }
+  }, [channelRoomId, messages])
+
+  const toggleChannelPin = async (message: Message) => {
+    if (!canManageMessages || pinBusyId) return
+    const preview = getMessagePreview(decrypted[message.id] || '')
+    const existing = channelPins.some(pin => pin.messageId === message.id)
+    setPinBusyId(message.id)
+    try {
+      if (existing) {
+        await unpinFromChannel(message.id)
+        setChannelPins(previous => previous.filter(pin => pin.messageId !== message.id))
+      } else {
+        const pin = await pinToChannel({ messageId: message.id, preview, roomLabel: channelLabel })
+        setChannelPins(previous => [pin, ...previous.filter(item => item.messageId !== message.id)])
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not update this pin.')
+    } finally {
+      setPinBusyId('')
+    }
+  }
+
+  const togglePrivatePin = async (message: Message) => {
+    if (pinBusyId) return
+    const preview = getMessagePreview(decrypted[message.id] || '')
+    const existing = privatePinnedIds.has(message.id)
+    setPinBusyId(message.id)
+    try {
+      if (existing) {
+        await removeSavedMessage(message.id, 'pin')
+        setPrivatePinnedIds(previous => {
+          const next = new Set(previous)
+          next.delete(message.id)
+          return next
+        })
+        setSavedItems(previous => previous.filter(item => !(item.messageId === message.id && item.kind === 'pin')))
+      } else {
+        await saveMessage('pin', { messageId: message.id, preview, roomLabel: channelLabel })
+        setPrivatePinnedIds(previous => new Set(previous).add(message.id))
+        void loadSavedForChannel()
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not save this pin.')
+    } finally {
+      setPinBusyId('')
+    }
+  }
+
+  const toggleStar = async (message: Message) => {
+    if (pinBusyId) return
+    const preview = getMessagePreview(decrypted[message.id] || '')
+    const existing = starredIds.has(message.id)
+    setPinBusyId(message.id)
+    try {
+      if (existing) {
+        await removeSavedMessage(message.id, 'star')
+        setStarredIds(previous => {
+          const next = new Set(previous)
+          next.delete(message.id)
+          return next
+        })
+        setSavedItems(previous => previous.filter(item => !(item.messageId === message.id && item.kind === 'star')))
+      } else {
+        await saveMessage('star', { messageId: message.id, preview, roomLabel: channelLabel })
+        setStarredIds(previous => new Set(previous).add(message.id))
+        void loadSavedForChannel()
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not star this message.')
+    } finally {
+      setPinBusyId('')
+    }
+  }
 
   useEffect(() => {
     if (!socket) return
@@ -1257,6 +1493,7 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
 
   const sendPayload = async (payload: { text: string; mediaType?: string; mediaUrl?: string; durationMs?: number; waveform?: number[] }) => {
     if (!space || !selectedChannel || !privateKey || saving) return
+    stopSpaceTyping()
     const recipientKeyMap: Record<string, string> = {}
     for (const item of space.members) {
       if (item.publicKey) {
@@ -1339,6 +1576,7 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
   }
 
   const sendMessage = async () => {
+    stopSpaceTyping()
     const text = draft.trim()
     if (!text) return
 
@@ -2100,7 +2338,7 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
   if (!space) return <div className="flex h-full flex-1 flex-col items-center justify-center gap-3 p-6 text-center"><p className="text-[var(--text-primary)]">{error || 'This Space is not available.'}</p><button onClick={onExit} className="rounded-lg bg-[var(--app-accent)] px-4 py-2 text-white">Back to messages</button></div>
 
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)]">
+    <div className="view-enter relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)]">
       {showChannels && <button aria-label="Close channel list" onClick={() => setShowChannels(false)} className="absolute inset-0 z-30 bg-black/50 xl:hidden" />}
       <aside className={`absolute inset-y-0 left-0 z-40 w-[240px] shrink-0 flex-col border-r border-[var(--app-border)] bg-[var(--app-panel)] xl:relative xl:flex ${showChannels ? 'flex' : 'hidden xl:flex'}`}>
         <div className="relative border-b border-[var(--app-border)]">
@@ -2268,6 +2506,9 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
             )}
           </div>
           <div className="flex items-center gap-1">
+            <button onClick={() => setPinsPanelOpen(true)} title="Pinned messages" aria-label="Open pinned messages" className="relative rounded-lg p-2 text-[var(--text-secondary)] hover:bg-[var(--app-surface-hover)] hover:text-[var(--app-accent)]"><Pin size={17} />{channelPins.length > 0 && <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--app-accent)] px-1 text-[9px] font-black text-white">{channelPins.length > 9 ? '9+' : channelPins.length}</span>}</button>
+            <button onClick={() => setPrivatePinsPanelOpen(true)} title="Your private pins" aria-label="Open your private pins" className="relative rounded-lg p-2 text-[var(--text-secondary)] hover:bg-[var(--app-surface-hover)] hover:text-[var(--app-accent)]"><Pin size={17} className={privatePinnedIds.size ? 'fill-current text-[var(--app-accent)]' : ''} />{privatePinnedIds.size > 0 && <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--app-accent)] px-1 text-[9px] font-black text-white">{privatePinnedIds.size > 9 ? '9+' : privatePinnedIds.size}</span>}</button>
+            <button onClick={() => setStarsPanelOpen(true)} title="Starred messages" aria-label="Open starred messages" className="relative rounded-lg p-2 text-[var(--text-secondary)] hover:bg-[var(--app-surface-hover)] hover:text-amber-300"><Star size={17} className={starredIds.size ? 'fill-current text-amber-300' : ''} />{starredIds.size > 0 && <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 text-[9px] font-black text-black">{starredIds.size > 9 ? '9+' : starredIds.size}</span>}</button>
             <button onClick={() => { setMessageSearchOpen(value => !value); setMessageSearchQuery('') }} title="Search this channel" aria-label="Search this channel" aria-expanded={messageSearchOpen} className={`rounded-lg p-2 ${messageSearchOpen ? 'bg-[var(--app-surface-hover)] text-[var(--app-accent)]' : 'text-[var(--text-secondary)] hover:bg-[var(--app-surface-hover)]'}`}><Search size={17} /></button>
             <button onClick={() => setShowEvents(true)} title="Space events" className="rounded-lg p-2 text-[var(--text-secondary)] hover:bg-[var(--app-surface-hover)]"><CalendarDays size={17} /></button>
             <button onClick={() => setShowMembers(value => !value)} title={showMembers ? 'Hide members' : 'Show members'} aria-label={showMembers ? 'Hide members' : 'Show members'} aria-pressed={showMembers} className={`rounded-lg p-2 ${showMembers ? 'bg-[var(--app-surface-hover)] text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:bg-[var(--app-surface-hover)]'}`}><Users size={17} /></button>
@@ -2339,6 +2580,13 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
                 onDelete={!rolePreviewActive ? (message, bypassConfirm) => void deleteSpaceMessage(message, bypassConfirm) : undefined}
                 canDelete={!rolePreviewActive ? message => message.senderId === user.userId || can(channelPermissions, 'MANAGE_MESSAGES') : undefined}
                 onCopy={message => void copySpaceMessage(message)}
+                onPinChannel={!rolePreviewActive && !activeThread.archived && !activeThread.locked ? toggleChannelPin : undefined}
+                onPinPrivate={!rolePreviewActive ? togglePrivatePin : undefined}
+                onStar={!rolePreviewActive ? toggleStar : undefined}
+                pinnedIds={new Set(channelPins.map(pin => pin.messageId))}
+                privatePinnedIds={privatePinnedIds}
+                starredIds={starredIds}
+                canPinChannel={canManageMessages}
               />}
             </div>
           ) : selectedChannel?.type === 'forum' ? (
@@ -2379,6 +2627,13 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
                 onStartThread={!rolePreviewActive && can(channelPermissions, 'CREATE_PUBLIC_THREADS')
                   ? message => void createThread(message.id, getMessagePreview(decrypted[message.id] || ''))
                   : undefined}
+                onPinChannel={!rolePreviewActive ? toggleChannelPin : undefined}
+                onPinPrivate={!rolePreviewActive ? togglePrivatePin : undefined}
+                onStar={!rolePreviewActive ? toggleStar : undefined}
+                pinnedIds={new Set(channelPins.map(pin => pin.messageId))}
+                privatePinnedIds={privatePinnedIds}
+                starredIds={starredIds}
+                canPinChannel={canManageMessages}
               />}
             </>
           )}
@@ -2506,6 +2761,21 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
                 onClose={() => setSlashMenuOpen(false)}
               />
             )}
+            {Object.keys(channelTypingUsers).length > 0 && (
+              <div className="flex items-center gap-2 px-3 py-1 mb-1 text-xs text-[var(--text-secondary)]">
+                <div className="flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--app-accent)] animate-bounce" style={{ animationDelay: '0ms' }} />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--app-accent)] animate-bounce" style={{ animationDelay: '150ms' }} />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--app-accent)] animate-bounce" style={{ animationDelay: '300ms' }} />
+                </div>
+                <span className="font-medium truncate">
+                  {Object.values(channelTypingUsers).map(u => u.username).slice(0, 3).join(', ')}
+                  {Object.keys(channelTypingUsers).length > 3 ? ` and ${Object.keys(channelTypingUsers).length - 3} others` : ''}
+                  {' '}
+                  {Object.keys(channelTypingUsers).length === 1 ? 'is typing...' : 'are typing...'}
+                </span>
+              </div>
+            )}
             {recorder.isRecording ? (
               <VoiceRecorderBar
                 isRecording={recorder.isRecording}
@@ -2523,6 +2793,7 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
                 const val = event.target.value
                 setDraft(val)
                 setDraftCursor(event.target.selectionStart ?? val.length)
+                handleTypingChange(val)
                 if (val.startsWith('/') && !val.includes('\n')) {
                   setSlashMenuOpen(true)
                   setSlashCommandQuery(val.slice(1))
@@ -2534,7 +2805,7 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
                 }
                 event.target.style.height = 'auto'
                 event.target.style.height = `${Math.min(event.target.scrollHeight, 144)}px`
-              }} onKeyDown={event => {
+              }} onBlur={stopSpaceTyping} onKeyDown={event => {
                 if (event.key === 'Escape') {
                   if (slashMenuOpen) {
                     setSlashMenuOpen(false)
@@ -3596,6 +3867,90 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
         }}
         messagePreview={deleteTargetMessage ? getMessagePreview(decrypted[deleteTargetMessage.id] || '') : undefined}
       />
+
+      <PinnedPanel
+        open={pinsPanelOpen}
+        onClose={() => setPinsPanelOpen(false)}
+        title={`Pinned in #${selectedChannel?.name || 'channel'}`}
+        subtitle={space.name}
+        mode="pin"
+        items={channelPins.map(pin => ({
+          id: pin.id,
+          messageId: pin.messageId,
+          preview: pin.preview,
+          senderName: pin.senderName,
+          pinnedByName: pin.pinnedByName,
+          timestamp: pin.pinnedAt,
+          canRemove: canManageMessages
+        }))}
+        emptyTitle="No pins in this channel"
+        emptyText="Members with Manage Messages can pin important messages here for everyone."
+        onJump={item => void jumpToSpaceMessage(item.messageId)}
+        onRemove={item => {
+          const pin = channelPins.find(entry => entry.messageId === item.messageId)
+          if (pin) void unpinFromChannel(pin.messageId).then(() => setChannelPins(previous => previous.filter(entry => entry.messageId !== pin.messageId))).catch(caught => setError(caught instanceof Error ? caught.message : 'Could not unpin this message.'))
+        }}
+      />
+
+      <PinnedPanel
+        open={privatePinsPanelOpen}
+        onClose={() => setPrivatePinsPanelOpen(false)}
+        title="Your private pins"
+        subtitle={space.name}
+        mode="pin"
+        items={savedItems.filter(item => item.kind === 'pin').map(item => ({
+          id: item.id,
+          messageId: item.messageId,
+          preview: item.preview,
+          senderName: item.senderName,
+          timestamp: item.createdAt,
+          roomLabel: item.roomLabel,
+          canRemove: true
+        }))}
+        emptyTitle="No private pins in this channel"
+        emptyText="Pin any message privately and only you will see it here."
+        onJump={item => void jumpToSpaceMessage(item.messageId)}
+        onRemove={item => {
+          void removeSavedMessage(item.messageId, 'pin').then(() => {
+            setPrivatePinnedIds(previous => {
+              const next = new Set(previous)
+              next.delete(item.messageId)
+              return next
+            })
+            setSavedItems(previous => previous.filter(entry => !(entry.messageId === item.messageId && entry.kind === 'pin')))
+          }).catch(caught => setError(caught instanceof Error ? caught.message : 'Could not remove this pin.'))
+        }}
+      />
+
+      <PinnedPanel
+        open={starsPanelOpen}
+        onClose={() => setStarsPanelOpen(false)}
+        title="Starred in this channel"
+        subtitle={space.name}
+        mode="star"
+        items={savedItems.filter(item => item.kind === 'star').map(item => ({
+          id: item.id,
+          messageId: item.messageId,
+          preview: item.preview,
+          senderName: item.senderName,
+          timestamp: item.createdAt,
+          roomLabel: item.roomLabel,
+          canRemove: true
+        }))}
+        emptyTitle="No starred messages here"
+        emptyText="Star any message to keep a private copy in Saved Messages."
+        onJump={item => void jumpToSpaceMessage(item.messageId)}
+        onRemove={item => {
+          void removeSavedMessage(item.messageId, 'star').then(() => {
+            setStarredIds(previous => {
+              const next = new Set(previous)
+              next.delete(item.messageId)
+              return next
+            })
+            setSavedItems(previous => previous.filter(entry => !(entry.messageId === item.messageId && entry.kind === 'star')))
+          }).catch(caught => setError(caught instanceof Error ? caught.message : 'Could not remove this star.'))
+        }}
+      />
     </div>
   )
 }
@@ -3757,7 +4112,14 @@ function MessageList({
   onCopy,
   threads = [],
   onSelectThread,
-  onStartThread
+  onStartThread,
+  onPinChannel,
+  onPinPrivate,
+  onStar,
+  pinnedIds,
+  privatePinnedIds,
+  starredIds,
+  canPinChannel
 }: {
   messages: Message[]
   decrypted: Record<string, string>
@@ -3777,6 +4139,13 @@ function MessageList({
   threads?: SpaceThread[]
   onSelectThread?: (thread: SpaceThread) => void
   onStartThread?: (message: Message) => void
+  onPinChannel?: (message: Message) => void
+  onPinPrivate?: (message: Message) => void
+  onStar?: (message: Message) => void
+  pinnedIds?: Set<string>
+  privatePinnedIds?: Set<string>
+  starredIds?: Set<string>
+  canPinChannel?: boolean
 }) {
   const [menuMessageId, setMenuMessageId] = useState('')
   if (messages.length === 0) return <p className="py-12 text-center text-sm text-[var(--text-secondary)]">No replies yet. Start the conversation.</p>
@@ -3840,14 +4209,18 @@ function MessageList({
         <MessageContent content={decrypted[message.id] || 'Decrypting…'} emojis={emojis} members={members} roles={roles} spaceId={spaceId} channelId={channelId} />
         {threads.filter(thread => thread.starterMessageId === message.id).map(thread => <button key={thread.id} onClick={() => onSelectThread?.(thread)} className="mt-2 mr-2 inline-flex items-center gap-1 rounded-md bg-[var(--app-surface)] px-2 py-1 text-xs text-[var(--app-accent)] hover:bg-[var(--app-surface-hover)]"><MessageSquare size={12} />{getThreadTitle(thread.title)}</button>)}
       </div>
-      {(onReply || onStartThread || canDelete?.(message) || onCopy) && <div className="absolute right-3 top-0 z-10 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+      {(onReply || onStartThread || canDelete?.(message) || onCopy || onPinChannel || onPinPrivate || onStar) && <div className="absolute right-3 top-0 z-10 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
         <div className="flex items-center gap-0.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-panel)] p-1 shadow-lg">
           {onReply && <button aria-label="Reply to message" title="Reply" onClick={() => onReply(message)} className="rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--app-surface-hover)] hover:text-[var(--app-accent)]"><CornerUpLeft size={15} /></button>}
+          {onStar && <button aria-label={starredIds?.has(message.id) ? 'Remove star' : 'Star message'} title={starredIds?.has(message.id) ? 'Remove star' : 'Star message'} onClick={() => onStar(message)} className={`rounded-md p-1.5 hover:bg-[var(--app-surface-hover)] ${starredIds?.has(message.id) ? 'text-amber-300' : 'text-[var(--text-secondary)] hover:text-amber-300'}`}><Star size={15} className={starredIds?.has(message.id) ? 'fill-current star-pop' : ''} /></button>}
           <button aria-label="More message actions" title="More" aria-expanded={menuMessageId === message.id} onClick={() => setMenuMessageId(current => current === message.id ? '' : message.id)} className="rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--app-surface-hover)] hover:text-[var(--text-primary)]"><MoreHorizontal size={16} /></button>
         </div>
-        {menuMessageId === message.id && <div className="absolute right-0 top-full mt-1 min-w-44 overflow-hidden rounded-lg border border-[var(--app-border)] bg-[var(--app-panel)] p-1 shadow-xl">
+        {menuMessageId === message.id && <div className="absolute right-0 top-full mt-1 min-w-48 overflow-hidden rounded-lg border border-[var(--app-border)] bg-[var(--app-panel)] p-1 shadow-xl">
           {onCopy && <button onClick={() => { onCopy(message); setMenuMessageId('') }} className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs hover:bg-[var(--app-surface-hover)]"><Copy size={14} />Copy message text</button>}
           {onStartThread && <button onClick={() => { onStartThread(message); setMenuMessageId('') }} className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs hover:bg-[var(--app-surface-hover)]"><MessageSquare size={14} />Start a thread</button>}
+          {onPinChannel && canPinChannel && <button onClick={() => { onPinChannel(message); setMenuMessageId('') }} className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs hover:bg-[var(--app-surface-hover)]"><Pin size={14} className={pinnedIds?.has(message.id) ? 'fill-current text-[var(--app-accent)]' : ''} />{pinnedIds?.has(message.id) ? 'Unpin from channel' : 'Pin to channel'}</button>}
+          {onPinPrivate && <button onClick={() => { onPinPrivate(message); setMenuMessageId('') }} className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs hover:bg-[var(--app-surface-hover)]"><Pin size={14} className={privatePinnedIds?.has(message.id) ? 'fill-current text-[var(--app-accent)]' : ''} />{privatePinnedIds?.has(message.id) ? 'Remove private pin' : 'Pin privately for me'}</button>}
+          {onStar && <button onClick={() => { onStar(message); setMenuMessageId('') }} className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs hover:bg-[var(--app-surface-hover)]"><Star size={14} className={starredIds?.has(message.id) ? 'fill-current text-amber-300' : ''} />{starredIds?.has(message.id) ? 'Remove star' : 'Star message'}</button>}
           {canDelete?.(message) && onDelete && (
             <button 
               onClick={(e) => { onDelete(message, e.shiftKey); setMenuMessageId('') }} 

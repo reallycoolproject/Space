@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   Check,
@@ -21,7 +21,7 @@ import { CallControls } from './CallControls'
 import { CallParticipantTile } from './CallParticipantTile'
 import { CallSettingsModal } from './CallSettingsModal'
 import { RemoteAudio } from './RemoteAudio'
-import FrutigerLiveKitRoom from './FrutigerLiveKitRoom'
+const FrutigerLiveKitRoom = lazy(() => import('./FrutigerLiveKitRoom'))
 import type { CallSession } from './types'
 
 interface InviteMember {
@@ -317,17 +317,19 @@ export function CallOverlay() {
               </div>
             ) : (
               <div className="flex-1 min-h-0 w-full h-full relative overflow-hidden">
-                <FrutigerLiveKitRoom
-                  roomName={`call-${activeCall.id}`}
-                  userName={selfParticipant?.displayName || selfParticipant?.username || user?.displayName || user?.username || 'User'}
-                  callTitle={activeCall.conversationName || (activeCall.kind === 'group' ? 'Group Call' : activeCall.callerName)}
-                  initialMedia={activeCall.media}
-                  isVoiceChannel={false}
-                  onLeave={endCall}
-                  onMinimize={minimizeCall}
-                  onInvite={() => setInviteOpen(true)}
-                  showInvite={activeCall.kind === 'group'}
-                />
+                <Suspense fallback={null}>
+                  <FrutigerLiveKitRoom
+                    roomName={`call-${activeCall.id}`}
+                    userName={selfParticipant?.displayName || selfParticipant?.username || user?.displayName || user?.username || 'User'}
+                    callTitle={activeCall.conversationName || (activeCall.kind === 'group' ? 'Group Call' : activeCall.callerName)}
+                    initialMedia={activeCall.media}
+                    isVoiceChannel={false}
+                    onLeave={endCall}
+                    onMinimize={minimizeCall}
+                    onInvite={() => setInviteOpen(true)}
+                    showInvite={activeCall.kind === 'group'}
+                  />
+                </Suspense>
               </div>
             )}
           </motion.div>
@@ -336,13 +338,15 @@ export function CallOverlay() {
 
       {activeCall && !callOverlayOpen && !ringing && (
         <div className="hidden" aria-hidden="true">
-          <FrutigerLiveKitRoom
-            roomName={`call-${activeCall.id}`}
-            userName={selfParticipant?.displayName || selfParticipant?.username || user?.displayName || user?.username || 'User'}
-            initialMedia={activeCall.media}
-            isVoiceChannel={false}
-            onLeave={endCall}
-          />
+          <Suspense fallback={null}>
+            <FrutigerLiveKitRoom
+              roomName={`call-${activeCall.id}`}
+              userName={selfParticipant?.displayName || selfParticipant?.username || user?.displayName || user?.username || 'User'}
+              initialMedia={activeCall.media}
+              isVoiceChannel={false}
+              onLeave={endCall}
+            />
+          </Suspense>
         </div>
       )}
 
@@ -386,12 +390,14 @@ export function CallOverlay() {
 
       {voiceRoom && !voiceStageVisible && (
         <div className="hidden" aria-hidden="true">
-          <FrutigerLiveKitRoom
-            roomName={`voice-${voiceRoom.spaceId}-${voiceRoom.channelId}`}
-            userName={selfParticipant?.displayName || selfParticipant?.username || user?.displayName || user?.username || 'User'}
-            isVoiceChannel={true}
-            onLeave={leaveVoice}
-          />
+          <Suspense fallback={null}>
+            <FrutigerLiveKitRoom
+              roomName={`voice-${voiceRoom.spaceId}-${voiceRoom.channelId}`}
+              userName={selfParticipant?.displayName || selfParticipant?.username || user?.displayName || user?.username || 'User'}
+              isVoiceChannel={true}
+              onLeave={leaveVoice}
+            />
+          </Suspense>
         </div>
       )}
 

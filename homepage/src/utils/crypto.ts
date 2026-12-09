@@ -9,7 +9,9 @@ export function arrayBufferToBase64(buffer: ArrayBuffer): string {
 }
 
 export function base64ToArrayBuffer(base64: string): ArrayBuffer {
-  const binaryString = window.atob(base64);
+  if (!base64 || typeof base64 !== 'string') return new ArrayBuffer(0);
+  const clean = base64.replace(/[\r\n\s]/g, '');
+  const binaryString = window.atob(clean);
   const bytes = new Uint8Array(binaryString.length);
   for (let i = 0; i < binaryString.length; i++) {
     bytes[i] = binaryString.charCodeAt(i);
@@ -60,6 +62,36 @@ export async function importPublicKey(pemString: string): Promise<CryptoKey> {
     true,
     ["encrypt"]
   );
+}
+
+/**
+ * Validates with 100% mathematical certainty whether a given private key
+ * corresponds to the public key PEM.
+ */
+export async function verifyKeyPairMatch(privateKey: CryptoKey, publicKeyPem: string): Promise<boolean> {
+  if (!privateKey || !publicKeyPem) return false;
+  try {
+    const subtle = getSubtleCrypto();
+    const cleanPem = publicKeyPem.replace(/-----BEGIN PUBLIC KEY-----|-----END PUBLIC KEY-----|\r|\n|\s/g, '');
+    const pubKey = await subtle.importKey(
+      'spki',
+      base64ToArrayBuffer(cleanPem),
+      { name: 'RSA-OAEP', hash: 'SHA-256' },
+      false,
+      ['encrypt']
+    );
+    const testData = new Uint8Array([7, 14, 21, 28, 35, 42, 49, 56]);
+    const encrypted = await subtle.encrypt({ name: 'RSA-OAEP' }, pubKey, testData);
+    const decrypted = await subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, encrypted);
+    const decU8 = new Uint8Array(decrypted);
+    if (decU8.length !== testData.length) return false;
+    for (let i = 0; i < testData.length; i++) {
+      if (decU8[i] !== testData[i]) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // 3. Encrypt & Decrypt Core Wrappers
@@ -169,23 +201,31 @@ export async function rewrapGroupPayloadForTarget(
   return arrayBufferToBase64(wrappedTargetKey);
 }
 
-export async function decryptText(base64Cipher: string, privateKey: CryptoKey, userId?: string): Promise<string> {
+export async function decryptText(base64Cipher: string | any, privateKey: CryptoKey, userId?: string): Promise<string> {
   if (!base64Cipher) return '';
   const subtle = getSubtleCrypto();
 
-  // 1. If it's not encrypted at all (regular text or plaintext JSON payload)
-  if (typeof base64Cipher === 'string' && base64Cipher.startsWith('{')) {
+  let parsed: any = null;
+  if (typeof base64Cipher === 'object' && base64Cipher !== null) {
+    parsed = base64Cipher;
+  } else if (typeof base64Cipher === 'string' && base64Cipher.trim().startsWith('{')) {
     try {
-      const parsed = JSON.parse(base64Cipher);
+      parsed = JSON.parse(base64Cipher);
+    } catch {}
+  }
+
+  // 1. If parsed JSON payload
+  if (parsed) {
+    try {
       // Plaintext message with no E2EE indicators
       if (!parsed.e2ee && !parsed.v && typeof parsed.text === 'string') {
-        return base64Cipher;
+        return typeof base64Cipher === 'string' ? base64Cipher : JSON.stringify(base64Cipher);
       }
 
-      // Dual-cipher envelope: { e2ee: true, r: string, s: string }
+      // Dual-cipher envelope: { e2ee: true, r: string | object, s: string | object }
       if (parsed.e2ee && (parsed.r || parsed.s)) {
-        // Try sender copy first if available, else recipient, or vice versa
-        const candidates = [parsed.s, parsed.r].filter(Boolean) as string[];
+        // Try recipient copy first (intended for receiver), then fallback to sender copy
+        const candidates = [parsed.r, parsed.s].filter(Boolean);
         for (const candidate of candidates) {
           try {
             const result = await decryptText(candidate, privateKey, userId);
@@ -234,23 +274,22 @@ export async function decryptText(base64Cipher: string, privateKey: CryptoKey, u
           if (matched) wrappedKey = matched[1] as string;
         }
 
-        // If not found by cleanUserId, check if there's only 1 key or any key matching
-        if (!wrappedKey && parsed.keys && Object.keys(parsed.keys).length === 1) {
-          wrappedKey = Object.values(parsed.keys)[0] as string;
+        // Try matched key, or try each candidate key in parsed.keys
+        const keyCandidates = wrappedKey ? [wrappedKey] : (parsed.keys ? Object.values(parsed.keys) : []);
+        for (const wk of keyCandidates) {
+          if (!wk || typeof wk !== 'string') continue;
+          try {
+            const rawKey = await subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, base64ToArrayBuffer(wk));
+            const aesKey = await subtle.importKey('raw', rawKey, { name: 'AES-GCM' }, false, ['decrypt']);
+            const decrypted = await subtle.decrypt(
+              { name: 'AES-GCM', iv: base64ToArrayBuffer(parsed.iv) },
+              aesKey,
+              base64ToArrayBuffer(parsed.data)
+            );
+            return new TextDecoder().decode(decrypted);
+          } catch {}
         }
-
-        if (wrappedKey) {
-          const rawKey = await subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, base64ToArrayBuffer(wrappedKey));
-          const aesKey = await subtle.importKey('raw', rawKey, { name: 'AES-GCM' }, false, ['decrypt']);
-          const decrypted = await subtle.decrypt(
-            { name: 'AES-GCM', iv: base64ToArrayBuffer(parsed.iv) },
-            aesKey,
-            base64ToArrayBuffer(parsed.data)
-          );
-          return new TextDecoder().decode(decrypted);
-        } else {
-          throw new Error('This encrypted message does not include a key for your user account.');
-        }
+        throw new Error('This encrypted message does not include a key for your user account.');
       }
     } catch (e: any) {
       if (e?.message?.includes('does not include a key') || e?.message?.includes('RSA/AES mismatch') || e?.message?.includes('dual-cipher')) {
@@ -260,17 +299,21 @@ export async function decryptText(base64Cipher: string, privateKey: CryptoKey, u
   }
 
   // Fall back to v1 direct asymmetric RSA-OAEP
-  try {
-    const binaryDer = base64ToArrayBuffer(base64Cipher);
-    const decryptedBuffer = await subtle.decrypt(
-      { name: "RSA-OAEP" },
-      privateKey,
-      binaryDer
-    );
-    return new TextDecoder().decode(decryptedBuffer);
-  } catch (err) {
-    throw new Error('Direct RSA decryption failed');
+  if (typeof base64Cipher === 'string') {
+    try {
+      const binaryDer = base64ToArrayBuffer(base64Cipher);
+      const decryptedBuffer = await subtle.decrypt(
+        { name: "RSA-OAEP" },
+        privateKey,
+        binaryDer
+      );
+      return new TextDecoder().decode(decryptedBuffer);
+    } catch (err) {
+      throw new Error('Direct RSA decryption failed');
+    }
   }
+
+  throw new Error('Unrecognized ciphertext format');
 }
 
 export async function encryptMessagePayload(

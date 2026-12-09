@@ -232,6 +232,30 @@ export async function saveDecryptedMessageToDB(userId: string, messageId: string
 
 export const saveSentMessageToDB = saveDecryptedMessageToDB;
 
+export function invalidateDecryptedMessage(userId: string, messageId: string): void {
+  if (!messageId) return;
+  memorySentCache.delete(messageId);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(`space_dec_${userId}_${messageId}`);
+      window.localStorage.removeItem(`aether_msg_${userId}_${messageId}`);
+    }
+  } catch {}
+  try {
+    void openDB().then(db => {
+      try {
+        const tx = db.transaction(['sent_messages', 'decrypted_messages'], 'readwrite');
+        tx.objectStore('sent_messages').delete(`aether_sent_${userId}_${messageId}`);
+        tx.objectStore('decrypted_messages').delete(`dec_${userId}_${messageId}`);
+        tx.oncomplete = () => db.close();
+        tx.onerror = () => db.close();
+      } catch {
+        db.close();
+      }
+    });
+  } catch {}
+}
+
 export async function getDecryptedMessageFromDB(userId: string, messageId: string): Promise<string | null> {
   if (!messageId) return null;
   const syncVal = getDecryptedMessageSync(userId, messageId);

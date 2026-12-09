@@ -1,9 +1,9 @@
-import { useState, useEffect, memo, type ReactNode } from 'react';
+import { useState, useEffect, useRef, memo, type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Pencil, Trash2, CornerUpRight, Languages, Play, Pause, Video, FileText, Download, Smile, ShieldAlert, Unlock, Flag, X, Phone, PhoneIncoming, PhoneOff, Star, Sparkles } from 'lucide-react';
+import { Pencil, Trash2, CornerUpRight, Languages, Play, Pause, Video, FileText, Download, Smile, ShieldAlert, Unlock, Flag, X, Phone, PhoneIncoming, PhoneOff, Star, Sparkles, Pin } from 'lucide-react';
 import type { Message, Reaction, UserBadge } from '../../types/chat';
 import { decryptText } from '../../utils/crypto';
-import { getSentMessageFromDB, getSentMessageMemory, getDecryptedMessageSync, saveDecryptedMessageToDB } from '../../utils/db';
+import { getSentMessageFromDB, getSentMessageMemory, getDecryptedMessageSync, saveDecryptedMessageToDB, invalidateDecryptedMessage } from '../../utils/db';
 import { API_BASE } from '../../config';
 import { UserBadgesList } from '../common/ProfileBadge';
 import { useCallOptional } from '../../calls/CallContext';
@@ -11,9 +11,11 @@ import { VoiceMessagePlayer } from './VoiceMessagePlayer';
 import { getTwemojiUrl, UNIFORM_EMOJI_REGEX, isOnlyEmojis } from '../../utils/twemoji';
 import { fetchAssetInfo, getCachedAssetInfo, type SpaceAssetInfo } from '../../utils/emojiCache';
 import { EmojiStickerInfoModal } from './EmojiStickerInfoModal';
+import { EmojiGifPicker } from './EmojiGifPicker';
 
 const translationLanguages = [
   ['en', 'English'],
+  ['ar', 'Arabic'],
   ['es', 'Spanish'],
   ['fr', 'French'],
   ['de', 'German'],
@@ -23,8 +25,17 @@ const translationLanguages = [
   ['ja', 'Japanese'],
   ['ko', 'Korean'],
   ['zh', 'Chinese'],
-  ['ar', 'Arabic'],
-  ['hi', 'Hindi']
+  ['hi', 'Hindi'],
+  ['tr', 'Turkish'],
+  ['nl', 'Dutch'],
+  ['pl', 'Polish'],
+  ['sv', 'Swedish'],
+  ['el', 'Greek'],
+  ['he', 'Hebrew'],
+  ['id', 'Indonesian'],
+  ['th', 'Thai'],
+  ['vi', 'Vietnamese'],
+  ['uk', 'Ukrainian']
 ] as const;
 const supportedTranslationLanguages = new Set<string>(translationLanguages.map(([code]) => code));
 const replyPreview = (text: string, limit = 120) => {
@@ -274,9 +285,13 @@ interface MessageItemProps {
   isUploading?: boolean;
   painterRole?: string;
   customEmojis?: CustomEmoji[];
+  onPinPrivate?: (message: Message, decryptedText: string) => void;
+  onStar?: (message: Message, decryptedText: string) => void;
+  isPrivatePinned?: boolean;
+  isStarred?: boolean;
 }
 
-export const MessageItem = memo(function MessageItem({ message, isMine, privateKey, decryptedContent, onDelete, onForward, onReply, onEdit, onImageClick, onProfileClick, onReact, onSaveSticker, onUnblockUser, onReportUser, senderAvatar, senderBadges, senderMemberNumber, currentUserId, isUploading, painterRole, customEmojis = [] }: MessageItemProps) {
+export const MessageItem = memo(function MessageItem({ message, isMine, privateKey, decryptedContent, onDelete, onForward, onReply, onEdit, onImageClick, onProfileClick, onReact, onSaveSticker, onUnblockUser, onReportUser, senderAvatar, senderBadges, senderMemberNumber, currentUserId, isUploading, painterRole, customEmojis = [], onPinPrivate, onStar, isPrivatePinned, isStarred }: MessageItemProps) {
   const call = useCallOptional();
   const [decryptedText, setDecryptedText] = useState(() => {
     if (decryptedContent) return decryptedContent;
@@ -299,11 +314,15 @@ export const MessageItem = memo(function MessageItem({ message, isMine, privateK
   const [editValue, setEditValue] = useState('');
   const [showTranslation, setShowTranslation] = useState(false);
   const [translatedText, setTranslatedText] = useState('');
+  const [detectedSourceLang, setDetectedSourceLang] = useState('');
   const [isTranslating, setIsTranslating] = useState(false);
   const [translationError, setTranslationError] = useState('');
   const [showTranslationConsent, setShowTranslationConsent] = useState(false);
   const [translationLanguage, setTranslationLanguage] = useState(getPreferredTranslationLanguage);
+  const lastContentRef = useRef<string>(message.content);
+  const reactBtnRef = useRef<HTMLButtonElement>(null);
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
+  const [showFullEmojiPicker, setShowFullEmojiPicker] = useState(false);
   const [showReactionPicker, setShowReactionPicker] = useState(false);
   const [showAllReactions, setShowAllReactions] = useState(false);
   const [touchStartX, setTouchStartX] = useState(0);
@@ -415,7 +434,7 @@ export const MessageItem = memo(function MessageItem({ message, isMine, privateK
     setTouchStartX(e.touches[0].clientX);
 
     const timer = setTimeout(() => {
-      setShowReactionPicker(true);
+      setShowFullEmojiPicker(true);
     }, 500);
     setLongPressTimer(timer);
   };
@@ -469,23 +488,36 @@ export const MessageItem = memo(function MessageItem({ message, isMine, privateK
 
     const lookupUserId = currentUserId || message.senderId;
 
-    // Check synchronous memory & localStorage cache first
-    const syncCached = getDecryptedMessageSync(lookupUserId, message.id) ||
-      (message.clientMsgId ? getDecryptedMessageSync(lookupUserId, message.clientMsgId) : null);
-    if (syncCached) {
-      if (isMounted) setDecryptedText(syncCached);
-      return () => { isMounted = false; };
+    const contentChanged = lastContentRef.current !== message.content;
+    if (contentChanged) {
+      lastContentRef.current = message.content;
+      invalidateDecryptedMessage(lookupUserId, message.id);
+      if (message.clientMsgId) {
+        invalidateDecryptedMessage(lookupUserId, message.clientMsgId);
+      }
+    }
+
+    if (!contentChanged) {
+      // Check synchronous memory & localStorage cache first
+      const syncCached = getDecryptedMessageSync(lookupUserId, message.id) ||
+        (message.clientMsgId ? getDecryptedMessageSync(lookupUserId, message.clientMsgId) : null);
+      if (syncCached) {
+        if (isMounted) setDecryptedText(syncCached);
+        return () => { isMounted = false; };
+      }
     }
 
     const processContent = async () => {
-      // Check IndexedDB cache
-      let cached = await getSentMessageFromDB(lookupUserId, message.id);
-      if (!cached && message.clientMsgId) {
-        cached = await getSentMessageFromDB(lookupUserId, message.clientMsgId);
-      }
-      if (cached) {
-        if (isMounted) setDecryptedText(cached);
-        return;
+      if (!contentChanged) {
+        // Check IndexedDB cache
+        let cached = await getSentMessageFromDB(lookupUserId, message.id);
+        if (!cached && message.clientMsgId) {
+          cached = await getSentMessageFromDB(lookupUserId, message.clientMsgId);
+        }
+        if (cached) {
+          if (isMounted) setDecryptedText(cached);
+          return;
+        }
       }
 
       // Check if message is already plaintext JSON
@@ -582,11 +614,7 @@ export const MessageItem = memo(function MessageItem({ message, isMine, privateK
     }
   };
 
-  const requestTranslation = async () => {
-    if (translatedText) {
-      setShowTranslation(true);
-      return;
-    }
+  const requestTranslation = async (targetLang = translationLanguage) => {
     if (!parsed.text || parsed.text.startsWith('[')) return;
     setShowTranslation(true);
     setTranslationError('');
@@ -595,13 +623,16 @@ export const MessageItem = memo(function MessageItem({ message, isMine, privateK
       const res = await fetch(`${API_BASE}/api/messages/translate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` },
-        body: JSON.stringify({ text: parsed.text, targetLang: translationLanguage })
+        body: JSON.stringify({ text: parsed.text, targetLang })
       });
       const data = await res.json();
       if (!res.ok || !data.ok || typeof data.translatedText !== 'string' || !data.translatedText.trim()) {
         throw new Error(data.message || 'Could not translate this message. Try again.');
       }
       setTranslatedText(data.translatedText);
+      if (data.detectedSourceLanguage) {
+        setDetectedSourceLang(data.detectedSourceLanguage);
+      }
     } catch (error) {
       setTranslationError(error instanceof Error ? error.message : 'Could not translate this message. Try again.');
     } finally {
@@ -610,20 +641,15 @@ export const MessageItem = memo(function MessageItem({ message, isMine, privateK
   };
 
   const handleTranslateToggle = async (retry = false) => {
-    if (showTranslation && !showTranslationConsent && !retry) {
+    if (showTranslation && !retry) {
       setShowTranslation(false);
       return;
     }
-    if (translatedText) {
+    if (translatedText && !retry) {
       setShowTranslation(true);
       return;
     }
     if (!parsed.text || parsed.text.startsWith('[')) return;
-    if (localStorage.getItem('space_translation_provider_acknowledged') !== 'true') {
-      setShowTranslation(true);
-      setShowTranslationConsent(true);
-      return;
-    }
     await requestTranslation();
   };
 
@@ -867,43 +893,46 @@ export const MessageItem = memo(function MessageItem({ message, isMine, privateK
               <CornerUpRight className="w-4 h-4 scale-x-[-1]" />
             </button>
           )}
+          {onPinPrivate && (
+            <button
+              onClick={() => onPinPrivate(message, parsed.text || (parsed.mediaType ? `[${parsed.mediaType.toUpperCase()}]` : 'Attachment'))}
+              className={`p-1.5 rounded-lg hover:bg-[var(--app-surface-hover)] transition-colors ${isPrivatePinned ? 'text-[var(--app-accent)]' : ''}`}
+              title={isPrivatePinned ? 'Remove private pin' : 'Pin privately for me'}
+            >
+              <Pin className={`w-4 h-4 ${isPrivatePinned ? 'fill-current' : ''}`} />
+            </button>
+          )}
+          {onStar && (
+            <button
+              onClick={() => onStar(message, parsed.text || (parsed.mediaType ? `[${parsed.mediaType.toUpperCase()}]` : 'Attachment'))}
+              className={`p-1.5 rounded-lg hover:bg-[var(--app-surface-hover)] transition-colors ${isStarred ? 'text-amber-300' : ''}`}
+              title={isStarred ? 'Remove star' : 'Star message'}
+            >
+              <Star className={`w-4 h-4 ${isStarred ? 'fill-current star-pop' : ''}`} />
+            </button>
+          )}
           {onReact && (
             <div className="relative">
-              <button onClick={() => setShowReactionPicker(!showReactionPicker)} className="p-1.5 rounded-lg hover:bg-[var(--app-surface-hover)] transition-colors" title="React">
+              <button
+                ref={reactBtnRef}
+                onClick={() => setShowFullEmojiPicker(prev => !prev)}
+                className="p-1.5 rounded-lg hover:bg-[var(--app-surface-hover)] transition-colors cursor-pointer"
+                title="React"
+              >
                 <Smile className="w-4 h-4" />
               </button>
-              <AnimatePresence>
-                {showReactionPicker && (
-                  <motion.div
-                    initial={{ opacity: 0, scale: 0.9, y: 10 }}
-                    animate={{ opacity: 1, scale: 1, y: 0 }}
-                    exit={{ opacity: 0, scale: 0.9, y: 10 }}
-                    className={`absolute top-full mt-2 ${isMine ? 'right-0' : 'left-0'} bg-[var(--app-panel)] border-2 border-[var(--app-border)] rounded-lg p-2 shadow-lg z-40 flex items-center gap-1`}
-                  >
-                    {commonEmojis.slice(0, showAllReactions ? commonEmojis.length : 5).map(emoji => (
-                      <button
-                        key={emoji}
-                        onClick={() => {
-                          onReact(message.id, emoji);
-                          setShowReactionPicker(false);
-                        }}
-                        className="w-8 h-8 flex items-center justify-center text-xl hover:bg-white/10 rounded-lg transition-colors shrink-0"
-                      >
-                        {emoji}
-                      </button>
-                    ))}
-                    {!showAllReactions && <button
-                      onClick={() => {
-                        setShowAllReactions(true);
-                      }}
-                      className="w-8 h-8 flex items-center justify-center text-lg hover:bg-white/10 rounded-lg transition-colors shrink-0 text-[#9CA3AF]"
-                      title="Show more reactions"
-                    >
-                      +
-                    </button>}
-                  </motion.div>
-                )}
-              </AnimatePresence>
+
+              <EmojiGifPicker
+                isOpen={showFullEmojiPicker}
+                anchorRef={reactBtnRef}
+                initialTab="emoji"
+                customEmojis={customEmojis as any}
+                onSelectEmoji={(emoji) => {
+                  onReact(message.id, emoji);
+                  setShowFullEmojiPicker(false);
+                }}
+                onClose={() => setShowFullEmojiPicker(false)}
+              />
             </div>
           )}
           {isMine && (
@@ -1131,24 +1160,39 @@ export const MessageItem = memo(function MessageItem({ message, isMine, privateK
 
               <AnimatePresence>
                 {showTranslation && (
-                  <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="mt-2 pt-2 border-t border-[#2a2a3a] overflow-hidden">
+                  <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="mt-2 pt-2 border-t border-[var(--app-border)] overflow-hidden">
                     {isTranslating ? (
-                      <span className="text-xs text-gray-500 italic flex items-center gap-2">Translating...</span>
-                    ) : showTranslationConsent ? (
-                      <div className="space-y-2">
-                        <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                          To translate this message, its text will be sent to MyMemory, an external translation service. Your original message stays unchanged.
-                        </p>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <label className="text-xs text-[var(--text-secondary)]">
-                            Translate to{' '}
+                      <span className="text-xs text-[var(--text-secondary)] italic flex items-center gap-2">
+                        <span className="w-2 h-2 rounded-full bg-[var(--app-accent)] animate-pulse" />
+                        Translating...
+                      </span>
+                    ) : translationError ? (
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-rose-400" role="alert">
+                        <span>{translationError}</span>
+                        <button type="button" onClick={() => void handleTranslateToggle(true)} className="font-semibold underline underline-offset-2 hover:text-rose-300">
+                          Try again
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                            <span>Translate</span>
+                            {detectedSourceLang && (
+                              <span className="text-[9px] font-medium text-[var(--app-accent)] lowercase bg-[var(--app-accent)]/10 px-1 py-0.5 rounded">
+                                from {detectedSourceLang}
+                              </span>
+                            )}
+                            <span className="text-[9px] lowercase">to</span>
                             <select
                               value={translationLanguage}
                               onChange={event => {
-                                setTranslationLanguage(event.target.value);
-                                localStorage.setItem('space_translation_language', event.target.value);
+                                const newLang = event.target.value;
+                                setTranslationLanguage(newLang);
+                                localStorage.setItem('space_translation_language', newLang);
+                                void requestTranslation(newLang);
                               }}
-                              className="rounded-md border border-[var(--app-border)] bg-[var(--app-panel)] px-2 py-1 text-[var(--text-primary)]"
+                              className="rounded-md border border-[var(--app-border)] bg-[var(--app-panel)] px-1.5 py-0.5 text-[11px] font-medium normal-case tracking-normal text-[var(--text-primary)] cursor-pointer focus:outline-none focus:border-[var(--app-accent)]"
                               aria-label="Translation language"
                             >
                               {translationLanguages.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
@@ -1156,47 +1200,14 @@ export const MessageItem = memo(function MessageItem({ message, isMine, privateK
                           </label>
                           <button
                             type="button"
-                            onClick={() => {
-                              localStorage.setItem('space_translation_provider_acknowledged', 'true');
-                              setShowTranslationConsent(false);
-                              void requestTranslation();
-                            }}
-                            className="rounded-md bg-[var(--app-accent)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
+                            onClick={() => setShowTranslation(false)}
+                            className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] p-0.5"
+                            title="Hide translation"
                           >
-                            Translate
-                          </button>
-                          <button type="button" onClick={() => { setShowTranslation(false); setShowTranslationConsent(false); }} className="rounded-md px-2 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--app-surface-hover)]">
-                            Cancel
+                            <X className="w-3 h-3" />
                           </button>
                         </div>
-                      </div>
-                    ) : translationError ? (
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-rose-500" role="alert">
-                        <span>{translationError}</span>
-                        <button type="button" onClick={() => void handleTranslateToggle(true)} className="font-semibold underline underline-offset-2">
-                          Try again
-                        </button>
-                      </div>
-                    ) : (
-                      <div>
-                        <label className="mb-1 flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                          Translation
-                          <select
-                            value={translationLanguage}
-                            onChange={event => {
-                              setTranslationLanguage(event.target.value);
-                              localStorage.setItem('space_translation_language', event.target.value);
-                              setTranslatedText('');
-                              setTranslationError('');
-                              setShowTranslation(false);
-                            }}
-                            className="rounded-md border border-[var(--app-border)] bg-[var(--app-panel)] px-1.5 py-1 text-[10px] font-medium normal-case tracking-normal text-[var(--text-primary)]"
-                            aria-label="Translation language"
-                          >
-                            {translationLanguages.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
-                          </select>
-                        </label>
-                        <p className="text-sm leading-relaxed text-[var(--text-primary)]">{translatedText}</p>
+                        <p className="text-sm leading-relaxed text-[var(--text-primary)] bg-[var(--app-panel)]/50 p-2 rounded-lg border border-[var(--app-border)]/50">{translatedText}</p>
                       </div>
                     )}
                   </motion.div>
@@ -1208,27 +1219,52 @@ export const MessageItem = memo(function MessageItem({ message, isMine, privateK
 
           {/* Reactions Display */}
           {message.reactions && message.reactions.length > 0 && (
-            <div className="flex flex-wrap gap-2 mt-2">
+            <div className="flex flex-wrap items-center gap-1.5 mt-2">
               {Object.entries(
                 message.reactions.reduce((acc: Record<string, Reaction[]>, r) => {
+                  if (!r?.emoji) return acc;
                   if (!acc[r.emoji]) acc[r.emoji] = [];
                   acc[r.emoji].push(r);
                   return acc;
                 }, {})
-              ).map(([emoji, reactors]) => (
+              ).filter(([emoji]) => Boolean(emoji)).map(([emoji, reactors], idx) => {
+                const spaceEmojiMatch = emoji.match(/^:sp([a-zA-Z0-9_-]+)_(.+):$/);
+                const hasReacted = reactors.some(r => r.userId === currentUserId);
+                return (
+                  <button
+                    key={`${emoji}-${idx}`}
+                    type="button"
+                    onClick={() => onReact && onReact(message.id, emoji)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                      hasReacted
+                        ? 'bg-[var(--app-accent)]/25 border-[var(--app-accent)] text-white shadow-xs scale-102'
+                        : 'bg-black/30 border-white/10 text-white/80 hover:bg-black/50 hover:border-white/20'
+                    }`}
+                    title={reactors.map(r => r.username).join(', ')}
+                  >
+                    {spaceEmojiMatch ? (
+                      <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                        <SpaceCustomEmojiInline spaceId={spaceEmojiMatch[1]} name={spaceEmojiMatch[2]} />
+                      </span>
+                    ) : (
+                      <span className="text-base leading-none">{emoji}</span>
+                    )}
+                    <span className="text-[11px] font-bold opacity-90">{reactors.length}</span>
+                  </button>
+                );
+              })}
+
+              {/* Add Reaction Button Pill */}
+              {onReact && (
                 <button
-                  key={emoji}
-                  onClick={() => onReact && onReact(message.id, emoji)}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm border shadow-lg ${
-                    reactors.some(r => r.userId === currentUserId)
-                      ? 'bg-[var(--app-accent)]/30 border-[var(--app-accent)] text-white scale-105'
-                      : 'bg-black/40 border-white/20 text-white/80 hover:bg-black/50 hover:scale-105'
-                  } transition-all duration-200`}
+                  type="button"
+                  onClick={() => setShowFullEmojiPicker(true)}
+                  className="inline-flex items-center justify-center w-6 h-6 rounded-full border border-white/10 bg-black/20 hover:bg-white/10 text-white/60 hover:text-white transition-all cursor-pointer"
+                  title="Add reaction"
                 >
-                  <span className="text-lg leading-none">{emoji}</span>
-                  <span className="text-xs font-semibold opacity-90">{reactors.length}</span>
+                  <Smile className="w-3.5 h-3.5" />
                 </button>
-              ))}
+              )}
             </div>
           )}
         </div>

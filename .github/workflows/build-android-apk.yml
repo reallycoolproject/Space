@@ -1,0 +1,163 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: Optional backend API URL baked into the APK (leave empty for local dev / Settings override)
+        required: false
+        default: ''
+        type: string
+  push:
+    branches:
+      - main
+    paths:
+      - 'homepage/**'
+      - 'mobile-rust/**'
+      - '.github/workflows/build-android-apk.yml'
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build helpers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libssl-dev clang lld curl file
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: homepage/package-lock.json
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK and SDK Platform 36
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973"
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+      - name: Setup Rust stable with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: |
+            aarch64-linux-android
+            armv7-linux-androideabi
+            i686-linux-android
+            x86_64-linux-android
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: homepage/src-tauri
+
+      - name: Install frontend dependencies and Tauri CLI
+        working-directory: homepage
+        run: |
+          npm ci
+          npm install --no-save @tauri-apps/cli@^2
+
+      - name: Generate Tauri app icons from logo
+        working-directory: homepage
+        run: npx tauri icon public/logo.png
+
+      - name: Initialize Tauri Android project
+        working-directory: homepage
+        env:
+          CI: 'true'
+        run: npx tauri android init
+
+      - name: Configure Android permissions, cleartext HTTP dev support, and SDK 36
+        working-directory: homepage
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+
+          gradle_path = pathlib.Path("src-tauri/gen/android/app/build.gradle.kts")
+          gradle_text = gradle_path.read_text(encoding="utf-8")
+          gradle_text = re.sub(r"compileSdk\s*=\s*\d+", "compileSdk = 36", gradle_text)
+          gradle_text = re.sub(r"targetSdk\s*=\s*\d+", "targetSdk = 36", gradle_text)
+          if "usesCleartextTraffic" in gradle_text:
+              gradle_text = re.sub(
+                  r'manifestPlaceholders\["usesCleartextTraffic"\]\s*=\s*"[^"]*"',
+                  'manifestPlaceholders["usesCleartextTraffic"] = "true"',
+                  gradle_text,
+              )
+          gradle_path.write_text(gradle_text, encoding="utf-8")
+
+          manifest_path = pathlib.Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
+          manifest = manifest_path.read_text(encoding="utf-8")
+
+          required_permissions = [
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.RECORD_AUDIO",
+              "android.permission.CAMERA",
+              "android.permission.MODIFY_AUDIO_SETTINGS",
+              "android.permission.BLUETOOTH_CONNECT",
+              "android.permission.POST_NOTIFICATIONS",
+          ]
+          missing = [
+              f'    <uses-permission android:name="{perm}" />'
+              for perm in required_permissions
+              if f'android:name="{perm}"' not in manifest
+          ]
+          if missing:
+              manifest = manifest.replace(
+                  "<application",
+                  "\n".join(missing) + "\n\n    <application",
+                  1,
+              )
+
+          if 'android:usesCleartextTraffic="${usesCleartextTraffic}"' in manifest:
+              manifest = manifest.replace(
+                  'android:usesCleartextTraffic="${usesCleartextTraffic}"',
+                  'android:usesCleartextTraffic="true"',
+              )
+          elif "android:usesCleartextTraffic=" not in manifest:
+              manifest = manifest.replace(
+                  "<application",
+                  '<application\n        android:usesCleartextTraffic="true"',
+                  1,
+              )
+
+          if "android:enableOnBackInvokedCallback=" not in manifest:
+              manifest = manifest.replace(
+                  "<application",
+                  '<application\n        android:enableOnBackInvokedCallback="true"',
+                  1,
+              )
+
+          manifest_path.write_text(manifest, encoding="utf-8")
+          PY
+
+      - name: Build Space Android Debug APK
+        working-directory: homepage
+        env:
+          CI: 'true'
+          VITE_API_URL: ${{ github.event.inputs.api_url || vars.SPACE_API_URL || '' }}
+        run: npx tauri android build --apk --debug
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: space-android-debug-apk
+          path: |
+            homepage/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+            !homepage/src-tauri/gen/android/app/build/outputs/apk/**/*-unaligned.apk
+          if-no-files-found: error

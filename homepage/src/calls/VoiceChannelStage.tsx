@@ -1,10 +1,10 @@
-import { useEffect, useMemo } from 'react'
+import { lazy, Suspense, useEffect, useMemo } from 'react'
 import { Headphones, Loader2, Lock, MicOff, Radio, Users, WifiOff } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { useCall } from './CallContext'
 import { CallControls } from './CallControls'
 import { CallParticipantTile } from './CallParticipantTile'
-import FrutigerLiveKitRoom from './FrutigerLiveKitRoom'
+const FrutigerLiveKitRoom = lazy(() => import('./FrutigerLiveKitRoom'))
 
 interface VoiceChannelStageProps {
   spaceId: string
@@ -72,14 +72,16 @@ export function VoiceChannelStage({ spaceId, channel, canConnect, canSpeak }: Vo
   if (isActiveChannel) {
     return (
       <div className="flex h-full w-full flex-col overflow-hidden rounded-2xl border border-[var(--app-border)]">
-        <FrutigerLiveKitRoom
-          roomName={`voice-${spaceId}-${channel.id}`}
-          userName={selfParticipant?.displayName || selfParticipant?.username || user?.displayName || user?.username || 'User'}
-          callTitle={`# ${channel.name}`}
-          isVoiceChannel={true}
-          canSpeak={canSpeak}
-          onLeave={leaveVoice}
-        />
+        <Suspense fallback={null}>
+          <FrutigerLiveKitRoom
+            roomName={`voice-${spaceId}-${channel.id}`}
+            userName={selfParticipant?.displayName || selfParticipant?.username || user?.displayName || user?.username || 'User'}
+            callTitle={`# ${channel.name}`}
+            isVoiceChannel={true}
+            canSpeak={canSpeak}
+            onLeave={leaveVoice}
+          />
+        </Suspense>
       </div>
     )
   }

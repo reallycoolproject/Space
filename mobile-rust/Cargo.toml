@@ -1,0 +1,17 @@
+[package]
+name = "space_mobile_core"
+version = "0.1.0"
+edition = "2021"
+description = "Shared Rust core for Space Android app (protocol helpers, room parsing, key validation, Tauri/UniFFI ready)"
+
+[lib]
+name = "space_mobile_core"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

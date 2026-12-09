@@ -228,6 +228,8 @@ export function ConnectionIcon({ provider, className = 'w-4 h-4', size = 16 }: C
         </svg>
       );
 
+    case 'xbox':
+      return <Gamepad2 className={className} style={{ width: size, height: size }} />;
     default:
       return <Globe className={className} style={{ width: size, height: size }} />;
   }
@@ -238,6 +240,7 @@ export function ConnectionIcon({ provider, className = 'w-4 h-4', size = 16 }: C
  */
 export function getProviderColor(provider: string): string {
   const map: Record<string, string> = {
+    xbox: '#107C10',
     steam: '#1b2838',
     roblox: '#111111',
     twitch: '#9146FF',

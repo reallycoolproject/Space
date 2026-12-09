@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, type ReactNode } from 'react'
-import { generateE2EEKeyPair, deriveKeyFromPassword, encryptPrivateKey, decryptPrivateKey } from '../utils/crypto'
+import { generateE2EEKeyPair, deriveKeyFromPassword, encryptPrivateKey, decryptPrivateKey, verifyKeyPairMatch } from '../utils/crypto'
 import { getPrivateKeyFromDB, savePrivateKeyToDB, getLocalPublicKey, saveLocalPublicKey } from '../utils/db'
 import { API_BASE } from '../config'
 
@@ -45,15 +45,22 @@ interface AuthContextType {
   retryKeyInitialization: () => Promise<void>
 }
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined)
+// Global singleton to prevent context dissociation across Vite HMR and chunk re-evaluations
+const globalForAuth = typeof window !== 'undefined' ? (window as any) : (globalThis as any);
+const AuthContext = (globalForAuth.__SPACE_AUTH_CONTEXT__ =
+  globalForAuth.__SPACE_AUTH_CONTEXT__ || createContext<AuthContextType | undefined>(undefined));
 
 export const useAuth = () => {
-  const context = useContext(AuthContext)
+  const context = useContext(AuthContext);
   if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider')
+    const globalContext = (typeof window !== 'undefined' ? (window as any) : (globalThis as any)).__SPACE_AUTH_ACTIVE_VALUE__;
+    if (globalContext) {
+      return globalContext;
+    }
+    throw new Error('useAuth must be used within an AuthProvider');
   }
-  return context
-}
+  return context;
+};
 
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [user, setUser] = useState<User | null>(null)
@@ -81,31 +88,53 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       let pubKeyPem = getLocalPublicKey(userData.userId) || '';
       let newEncryptedPrivateKey = ''
       let newKeySalt = ''
+
+      // Fast path: optimistically expose cached private key immediately if public keys match
+      if (key && pubKeyPem && userData.publicKey && pubKeyPem === userData.publicKey) {
+        setPrivateKey(key);
+        setIsPrivateKeyReady(true);
+      }
+
+      // 1. Check if existing local key mathematically matches the server's public key
+      let isKeyValid = false;
+      if (key && userData.publicKey) {
+        isKeyValid = await verifyKeyPairMatch(key, userData.publicKey);
+        if (isKeyValid) {
+          pubKeyPem = userData.publicKey;
+          saveLocalPublicKey(userData.userId, pubKeyPem);
+        }
+      } else if (key && pubKeyPem) {
+        isKeyValid = await verifyKeyPairMatch(key, pubKeyPem);
+      }
       
-      // If no local key in IndexedDB/localStorage, attempt to restore escrowed key if available
-      if (!key && userData.encryptedPrivateKey && userData.keySalt && password) {
+      // 2. If key is missing or invalid, attempt to restore escrowed key if available and password passed
+      if (!isKeyValid && userData.encryptedPrivateKey && userData.keySalt && password) {
         try {
           const aesKey = await Promise.race([
             deriveKeyFromPassword(password, userData.keySalt),
             timeoutPromise
           ]) as CryptoKey;
-          key = await Promise.race([
+          const restoredKey = await Promise.race([
             decryptPrivateKey(userData.encryptedPrivateKey, aesKey),
             timeoutPromise
           ]) as CryptoKey;
-          if (key) {
-            pubKeyPem = userData.publicKey || pubKeyPem;
-            await savePrivateKeyToDB(userData.userId, key, pubKeyPem);
+          if (restoredKey && userData.publicKey) {
+            const matchesServer = await verifyKeyPairMatch(restoredKey, userData.publicKey);
+            if (matchesServer) {
+              key = restoredKey;
+              pubKeyPem = userData.publicKey;
+              isKeyValid = true;
+              await savePrivateKeyToDB(userData.userId, key, pubKeyPem);
+            }
           }
         } catch (error) {
-          console.warn('Failed to decrypt escrowed key, will generate a fresh pair:', error);
-          key = null;
+          console.warn('Failed to decrypt escrowed key:', error);
         }
       }
 
-      // If still no key (new device, legacy account missing salt, failed decryption, or fresh login):
-      // Generate a fresh, secure keypair so the user is NEVER locked out!
-      if (!key) {
+      // 3. If key is still missing or does not match server public key, generate a fresh matching pair
+      if (!isKeyValid || !key) {
+        console.log('Generating fresh matching E2EE keypair for user...');
         const pair = await Promise.race([
           generateE2EEKeyPair(),
           timeoutPromise
@@ -127,18 +156,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             timeoutPromise
           ]) as string;
         }
-      } else {
-        // If we restored a local key, ensure we have its public key synced
-        if (!pubKeyPem && userData.publicKey) {
-          pubKeyPem = userData.publicKey;
-          saveLocalPublicKey(userData.userId, pubKeyPem);
-        }
       }
       
       setPrivateKey(key);
 
-      // CRITICAL: Always ensure server has the exact public key matching our private key!
-      // If server is missing the public key, or if we generated a fresh keypair, or newly escrowed:
+      // 4. CRITICAL: Always ensure server has the exact public key matching our private key!
       const shouldUploadKey = (!userData.publicKey && pubKeyPem) || 
                               (pubKeyPem && userData.publicKey !== pubKeyPem) || 
                               Boolean(newEncryptedPrivateKey);
@@ -191,14 +213,15 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     await initCipher(user, token)
   }
 
-  const login = async (userData: User, authToken: string, password?: string) => {
+  const login = (userData: User, authToken: string, password?: string) => {
     setUser(userData)
     setToken(authToken)
     localStorage.setItem('token', authToken)
-    await initCipher(userData, authToken, password)
-    setIsAuthenticated(true)
     // Set Frutiger theme as default on login
     document.documentElement.setAttribute('data-theme', localStorage.getItem('theme') || 'frutiger-metro')
+    // Render Dashboard immediately while E2EE key restore/verification runs concurrently
+    setIsAuthenticated(true)
+    void initCipher(userData, authToken, password)
   }
 
   const logout = () => {
@@ -224,10 +247,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         if (data.ok && data.user) {
           setUser(data.user)
           setToken(storedToken)
-          await initCipher(data.user, storedToken)
-          setIsAuthenticated(true)
           // Set Frutiger theme as default on token verification
           document.documentElement.setAttribute('data-theme', localStorage.getItem('theme') || 'frutiger-metro')
+          setIsAuthenticated(true)
+          setIsLoading(false)
+          void initCipher(data.user, storedToken)
+          return
         } else {
           localStorage.removeItem('token')
         }
@@ -246,24 +271,28 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     verifyToken()
   }, [])
 
+  const contextValue: AuthContextType = {
+    user,
+    setUser,
+    token,
+    privateKey,
+    isAuthenticated,
+    isLoading,
+    isPrivateKeyReady,
+    keyInitializationError,
+    login,
+    logout,
+    verifyToken,
+    retryKeyInitialization
+  };
+
+  if (typeof window !== 'undefined') {
+    (window as any).__SPACE_AUTH_ACTIVE_VALUE__ = contextValue;
+  }
+
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        setUser,
-        token,
-        privateKey,
-        isAuthenticated,
-        isLoading,
-        isPrivateKeyReady,
-        keyInitializationError,
-        login,
-        logout,
-        verifyToken,
-        retryKeyInitialization
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
-  )
+  );
 }

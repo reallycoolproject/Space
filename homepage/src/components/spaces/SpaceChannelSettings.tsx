@@ -120,6 +120,8 @@ export const PERMISSIONS = [
   ['SEND_MESSAGES', 'Send messages', 'Post messages in text and announcement channels.'],
   ['READ_MESSAGE_HISTORY', 'Read message history', 'See past messages sent in this channel.'],
   ['ADD_REACTIONS', 'Add reactions', 'React to messages with emoji.'],
+  ['USE_EXTERNAL_EMOJIS', 'Use external emojis', 'Use custom emojis from other Spaces in this channel.'],
+  ['SEND_STICKERS', 'Send stickers', 'Send stickers and artwork in this channel.'],
   ['ATTACH_FILES', 'Attach files', 'Upload files, images, and audio attachments.'],
   ['EMBED_LINKS', 'Embed links', 'Rich previews are shown for shared links.'],
   ['MENTION_EVERYONE', 'Mention @everyone', 'Notify all members who can view this channel.'],
@@ -150,7 +152,9 @@ export const PERMISSION_BITS: Record<string, number> = {
   CREATE_PUBLIC_THREADS: 1 << 20,
   CREATE_PRIVATE_THREADS: 1 << 21,
   SEND_MESSAGES_IN_THREADS: 1 << 22,
-  MANAGE_THREADS: 1 << 23
+  MANAGE_THREADS: 1 << 23,
+  USE_EXTERNAL_EMOJIS: 1 << 28,
+  SEND_STICKERS: 1 << 29
 }
 
 export const SLOWMODE_STEPS = [

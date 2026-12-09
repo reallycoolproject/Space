@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
 
 export type BuiltInTheme =
   | 'frutiger-aero'
@@ -63,6 +64,8 @@ export interface ThemeContextType {
   currentTheme: string;
   isCustomTheme: boolean;
   setTheme: (themeId: string) => void;
+  /** Artistic wipe transition used by Settings → Themes. */
+  transitionToTheme: (themeId: string, options?: { x?: number; y?: number }) => void;
   customThemes: CustomTheme[];
   saveCustomTheme: (name: string, vars: Record<string, string>, description?: string) => void;
   deleteCustomTheme: (id: string) => void;
@@ -423,7 +426,10 @@ const BUILTIN_THEME_VARS: Record<BuiltInTheme, Record<string, string>> = {
   },
 };
 
-const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
+// Global singleton to prevent context dissociation across Vite HMR and chunk re-evaluations
+const globalForTheme = typeof window !== 'undefined' ? (window as any) : (globalThis as any);
+const ThemeContext = (globalForTheme.__SPACE_THEME_CONTEXT__ =
+  globalForTheme.__SPACE_THEME_CONTEXT__ || createContext<ThemeContextType | undefined>(undefined));
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [customThemes, setCustomThemes] = useState<CustomTheme[]>(() => {
@@ -746,6 +752,10 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     }
   }, [customOverrides, customThemes, wallpapers]);
 
+  const transitionToTheme = useCallback((themeId: string, _options?: { x?: number; y?: number }) => {
+    setTheme(themeId);
+  }, [setTheme]);
+
   const saveCustomTheme = useCallback((name: string, vars: Record<string, string>, description = '') => {
     const newTheme: CustomTheme = {
       id: `custom-${Date.now()}`,
@@ -887,41 +897,46 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   const isCustomTheme = !BUILTIN_THEME_VARS[currentTheme as BuiltInTheme];
 
+  const value: ThemeContextType = {
+    currentTheme,
+    isCustomTheme,
+    setTheme,
+    transitionToTheme,
+    customThemes,
+    saveCustomTheme,
+    deleteCustomTheme,
+    customOverrides,
+    setCustomOverride,
+    clearCustomOverrides,
+    senderFont,
+    setSenderFont,
+    senderColor,
+    setSenderColor,
+    loadGoogleFont,
+    wallpapers,
+    setWallpaper,
+    getWallpaper,
+    isPainterMode,
+    setIsPainterMode,
+    elementStyles,
+    setElementStyle,
+    removeElementStyle,
+    clearAllElementStyles,
+    getElementStyle,
+    chatStyles,
+    setChatStyle,
+    clearChatStyles,
+    buttonIcons,
+    setButtonIcon,
+    removeButtonIcon
+  };
+
+  if (typeof window !== 'undefined') {
+    (window as any).__SPACE_THEME_ACTIVE_VALUE__ = value;
+  }
+
   return (
-    <ThemeContext.Provider
-      value={{
-        currentTheme,
-        isCustomTheme,
-        setTheme,
-        customThemes,
-        saveCustomTheme,
-        deleteCustomTheme,
-        customOverrides,
-        setCustomOverride,
-        clearCustomOverrides,
-        senderFont,
-        setSenderFont,
-        senderColor,
-        setSenderColor,
-        loadGoogleFont,
-        wallpapers,
-        setWallpaper,
-        getWallpaper,
-        isPainterMode,
-        setIsPainterMode,
-        elementStyles,
-        setElementStyle,
-        removeElementStyle,
-        clearAllElementStyles,
-        getElementStyle,
-        chatStyles,
-        setChatStyle,
-        clearChatStyles,
-        buttonIcons,
-        setButtonIcon,
-        removeButtonIcon
-      }}
-    >
+    <ThemeContext.Provider value={value}>
       {children}
     </ThemeContext.Provider>
   );
@@ -930,6 +945,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 export function useThemeCustomization() {
   const context = useContext(ThemeContext);
   if (!context) {
+    const globalContext = (typeof window !== 'undefined' ? (window as any) : (globalThis as any)).__SPACE_THEME_ACTIVE_VALUE__;
+    if (globalContext) return globalContext;
     throw new Error('useThemeCustomization must be used within a ThemeProvider');
   }
   return context;

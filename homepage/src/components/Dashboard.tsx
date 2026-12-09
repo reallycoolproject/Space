@@ -1,24 +1,26 @@
-import { useState, useEffect, useRef, useMemo } from 'react'
+import { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react'
 import { useAuth } from '../contexts/AuthContext'
 import { io, Socket } from 'socket.io-client'
-import { Settings, X, Menu, Search, MessageCircle, Bell, UserCheck, UserPlus, Users, Hash, Plus, CheckCircle2, UserX, Globe2, Video } from 'lucide-react'
+import { Settings, X, Menu, Search, MessageCircle, Bell, UserCheck, UserPlus, Users, Hash, Plus, CheckCircle2, UserX, Globe2, Video, Star, Folder, FolderPlus, Pencil, Trash2, Compass, Activity, Sparkles, Radio, RefreshCw, MoreVertical, Music, Gamepad2, ArrowLeft } from 'lucide-react'
 import { ErrorBoundary } from './ErrorBoundary'
 
-import SettingsModal from './SettingsModal'
+const SettingsModal = lazy(() => import('./SettingsModal'))
 import type { User, ActiveContext } from '../types/chat'
 import { ChatWindow } from './chat/ChatWindow'
-import { SpaceView } from './spaces/SpaceView'
-import { GroupChatCreationModal } from './chat/GroupChatCreationModal'
-import { UserProfileModal } from './UserProfileModal'
-import { NoteModal, type NoteData } from './NoteModal'
+const SpaceView = lazy(() => import('./spaces/SpaceView').then(m => ({ default: m.SpaceView })))
+const GroupChatCreationModal = lazy(() => import('./chat/GroupChatCreationModal').then(m => ({ default: m.GroupChatCreationModal })))
+const UserProfileModal = lazy(() => import('./UserProfileModal').then(m => ({ default: m.UserProfileModal })))
 import { playNotificationSound, getFriendCustomSounds } from '../utils/soundEffects'
 import { useDeviceDetection } from '../hooks/useDeviceDetection'
 import { API_BASE, SOCKET_URL } from '../config'
 import { decryptText } from '../utils/crypto'
 import { CallProvider } from '../calls/CallContext'
 import { CallOverlay } from '../calls/CallOverlay'
-import VoiceVideoCall from '../calls/VoiceVideoCall'
 import { useThemeCustomization } from '../contexts/ThemeContext'
+const PinnedPanel = lazy(() => import('./common/PinnedPanel').then(m => ({ default: m.PinnedPanel })))
+import { removeSavedMessage, getSavedMessages, type SavedMessageItem } from '../utils/pins'
+import { setCachedSpaceAssets } from '../utils/spaceAssetsCache'
+import { ActiveNowPanel } from './common/ActiveNowPanel'
 
 const formatConversationTime = (value: string | Date) => {
   const date = new Date(value)
@@ -65,6 +67,15 @@ interface PublicSpacePreview extends Omit<PublicSpaceCard, 'channelCount'> {
   channels: Array<{ id: string; name: string; type: string; topic: string; category: string }>
 }
 
+interface SpaceFolder {
+  id: string
+  name: string
+  color: string
+  spaceIds: string[]
+}
+
+const FOLDER_COLORS = ['#5865f2', '#eb459e', '#23a55a', '#f0b232', '#ed4245', '#00b0f4', '#9b59b6', '#e67e22']
+
 export default function Dashboard() {
   const { user, setUser, privateKey, isAuthenticated, token } = useAuth()
   const notificationStorageKey = `space_message_notifications_${user?.userId || 'guest'}`
@@ -76,7 +87,8 @@ export default function Dashboard() {
   const [socket, setSocket] = useState<Socket | null>(null)
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
   const [selectedProfile, setSelectedProfile] = useState<any | null>(null)
-  const [showNoteModal, setShowNoteModal] = useState(false)
+  const [activityUsers, setActivityUsers] = useState<any[]>([])
+  const [isLoadingActivity, setIsLoadingActivity] = useState(false)
   const [messageRequests, setMessageRequests] = useState<any[]>([])
   const [friendRequests, setFriendRequests] = useState<any[]>([])
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -84,6 +96,10 @@ export default function Dashboard() {
   const [showNotificationsPanel, setShowNotificationsPanel] = useState(false)
   const [notificationTab, setNotificationTab] = useState<'all' | 'mentions'>('all')
   const [messageJump, setMessageJump] = useState<{ messageId: string; threadId?: string } | null>(null)
+  const savedJumpTargetRef = useRef<SavedMessageItem | null>(null)
+  const [savedJumpNonce, setSavedJumpNonce] = useState(0)
+  const [starredMessages, setStarredMessages] = useState<SavedMessageItem[]>([])
+  const [showStarredMessages, setShowStarredMessages] = useState(false)
   const [messageNotifications, setMessageNotifications] = useState<Array<{ id: string; roomId: string; senderId: string; senderName: string; groupName?: string; type?: 'message' | 'mention'; messageId?: string; createdAt: string; readAt?: string }>>(() => {
     try {
       const saved = localStorage.getItem(notificationStorageKey)
@@ -97,52 +113,200 @@ export default function Dashboard() {
   const [addFriendsSearchQuery, setAddFriendsSearchQuery] = useState('')
   const [addFriendsSearchResults, setAddFriendsSearchResults] = useState<any[]>([])
   const [isAddFriendsSearching, setIsAddFriendsSearching] = useState(false)
-  const [friendsTab, setFriendsTab] = useState<'online' | 'all' | 'requests' | 'blocked'>('all')
-  const [mainView, setMainView] = useState<'chat' | 'friends'>('chat')
+  const [friendsTab, setFriendsTab] = useState<'online' | 'all' | 'requests' | 'blocked'>('online')
+  const [friendFilterQuery, setFriendFilterQuery] = useState('')
+  const [mainView, setMainView] = useState<'chat' | 'friends' | 'discover' | 'activity'>('chat')
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const { isPainterMode } = useThemeCustomization()
+
+  const filteredFriends = useMemo(() => {
+    let list = friends;
+    if (friendsTab === 'online') {
+      list = friends.filter(f => onlineUsers.some(u => u.userId === f.userId));
+    }
+    if (friendFilterQuery.trim()) {
+      const q = friendFilterQuery.toLowerCase();
+      list = list.filter(f =>
+        f.username.toLowerCase().includes(q) ||
+        (f.displayName && f.displayName.toLowerCase().includes(q))
+      );
+    }
+    return list;
+  }, [friends, onlineUsers, friendsTab, friendFilterQuery]);
   useEffect(() => {
     if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
       void Notification.requestPermission();
     }
   }, []);
 
-  const handleSaveNote = async (noteData: NoteData) => {
-    try {
-      const response = await fetch(`${API_BASE}/api/auth/user/note`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${localStorage.getItem('token')}`
-        },
-        body: JSON.stringify({
-          text: noteData.text,
-          song: noteData.song,
-          gif: noteData.gif,
-          duration: noteData.duration
-        })
-      });
-      const data = await response.json();
-      if (data.ok) {
-        await fetch(`${API_BASE}/api/auth/profile`, {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${localStorage.getItem('token')}`
-          },
-          body: JSON.stringify({ customActivity: noteData.text })
-        });
-        if (setUser && user) {
-          setUser({ ...user, customActivity: noteData.text, note: noteData } as any);
-        }
-        showToast('Status note updated!', 'success');
-      }
-    } catch (err) {
-      console.error('Failed to save status note:', err);
-      showToast('Could not save status note', 'error');
+  const refreshStarredMessages = useCallback(async () => {
+    if (!user?.userId) {
+      setStarredMessages([]);
+      return;
     }
-  };
+    try {
+      setStarredMessages(await getSavedMessages('star'));
+    } catch (error) {
+      console.error('Could not load starred messages', error);
+    }
+  }, [user?.userId]);
+
+  useEffect(() => {
+    if (!socket) return;
+    const handleSaved = () => { void refreshStarredMessages(); };
+    socket.on('saved:messages-updated', handleSaved);
+    return () => { socket.off('saved:messages-updated', handleSaved); };
+  }, [refreshStarredMessages, socket]);
+
+  const loadActivityFeed = useCallback(async () => {
+    if (!token) return;
+    setIsLoadingActivity(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/auth/notes/activity`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json();
+      if (data.ok && Array.isArray(data.users)) {
+        setActivityUsers(data.users);
+      }
+    } catch (e) {
+      console.error('Failed to load note activity:', e);
+    } finally {
+      setIsLoadingActivity(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    if (!socket) return;
+    const handleRefresh = () => { void loadActivityFeed(); };
+    socket.on('note:updated', handleRefresh);
+    socket.on('note:deleted', handleRefresh);
+    return () => {
+      socket.off('note:updated', handleRefresh);
+      socket.off('note:deleted', handleRefresh);
+    };
+  }, [socket, loadActivityFeed]);
+
+  const [spaceFolders, setSpaceFolders] = useState<SpaceFolder[]>([])
+  const [openFolderId, setOpenFolderId] = useState('')
+  const [folderFlyoutTop, setFolderFlyoutTop] = useState(120)
+  const [folderEditor, setFolderEditor] = useState<{ id: string; name: string; color: string; spaceId?: string } | null>(null)
+  const [dragOverFolderId, setDragOverFolderId] = useState('')
+  const [draggingSpaceId, setDraggingSpaceId] = useState('')
+
+  const folderStorageKey = `space_folders_${user?.userId || 'guest'}`;
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(folderStorageKey);
+      setSpaceFolders(raw ? JSON.parse(raw) : []);
+    } catch {
+      setSpaceFolders([]);
+    }
+  }, [folderStorageKey]);
+
+  const persistFolders = useCallback((next: SpaceFolder[]) => {
+    setSpaceFolders(next);
+    try {
+      localStorage.setItem(folderStorageKey, JSON.stringify(next));
+    } catch (error) {
+      console.error('Could not save Space folders', error);
+    }
+  }, [folderStorageKey]);
+
+  const assignSpaceToFolder = useCallback((spaceId: string, folderId: string | null) => {
+    setSpaceFolders(previous => {
+      const next = previous.map(folder => ({
+        ...folder,
+        spaceIds: folder.id === folderId
+          ? [...folder.spaceIds.filter(id => id !== spaceId), spaceId]
+          : folder.spaceIds.filter(id => id !== spaceId)
+      }));
+      try {
+        localStorage.setItem(folderStorageKey, JSON.stringify(next));
+      } catch (error) {
+        console.error('Could not save Space folders', error);
+      }
+      return next;
+    });
+  }, [folderStorageKey]);
+
+  const openFolderEditor = useCallback((folder?: SpaceFolder, spaceId?: string) => {
+    setOpenFolderId('');
+    setFolderEditor(folder
+      ? { id: folder.id, name: folder.name, color: folder.color }
+      : { id: '', name: '', color: FOLDER_COLORS[Math.floor(Math.random() * FOLDER_COLORS.length)], spaceId });
+  }, []);
+
+  const saveFolderEditor = useCallback(() => {
+    if (!folderEditor) return;
+    const name = folderEditor.name.trim();
+    if (!name) return;
+    if (folderEditor.id) {
+      persistFolders(spaceFolders.map(folder => folder.id === folderEditor.id ? { ...folder, name, color: folderEditor.color } : folder));
+    } else {
+      persistFolders([...spaceFolders, {
+        id: `folder_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        name,
+        color: folderEditor.color,
+        spaceIds: folderEditor.spaceId ? [folderEditor.spaceId] : []
+      }]);
+    }
+    setFolderEditor(null);
+  }, [folderEditor, persistFolders, spaceFolders]);
+
+  const deleteFolder = useCallback((folderId: string) => {
+    persistFolders(spaceFolders.filter(folder => folder.id !== folderId));
+    setOpenFolderId('');
+  }, [persistFolders, spaceFolders]);
+
+  const openSavedMessage = useCallback((item: SavedMessageItem) => {
+    savedJumpTargetRef.current = item;
+    setSavedJumpNonce(value => value + 1);
+    setShowStarredMessages(false);
+    setMessageJump({ messageId: item.messageId, threadId: item.threadId });
+    if (item.spaceId && item.channelId) {
+      setActiveContext({ type: 'server', id: item.spaceId, channelId: item.channelId, name: item.roomLabel });
+      setMainView('chat');
+      return;
+    }
+    if (item.roomId.startsWith('space:')) {
+      const [, spaceId, channelId] = item.roomId.split(':');
+      if (spaceId && channelId) {
+        setActiveContext({ type: 'server', id: spaceId, channelId, name: item.roomLabel });
+        setMainView('chat');
+        return;
+      }
+    }
+    if (/^[0-9a-fA-F]{24}$/.test(item.roomId)) {
+      setActiveContext({ type: 'space', id: item.roomId, name: item.roomLabel });
+      setMainView('chat');
+      return;
+    }
+    const participants = item.roomId.split('_');
+    const otherUserId = participants.find(id => id !== user?.userId) || user?.userId || '';
+    setActiveContext({ type: 'dms', id: otherUserId, name: item.roomLabel });
+    setMainView('chat');
+  }, [user?.userId]);
+
+  useEffect(() => {
+    const handleOpenSaved = (event: Event) => {
+      const detail = (event as CustomEvent<SavedMessageItem>).detail;
+      if (detail?.messageId) openSavedMessage(detail);
+    };
+    window.addEventListener('space:open-saved-message', handleOpenSaved as EventListener);
+    return () => window.removeEventListener('space:open-saved-message', handleOpenSaved as EventListener);
+  }, [openSavedMessage]);
+
+  useEffect(() => {
+    if (!messageJump) return;
+    if (savedJumpTargetRef.current) {
+      savedJumpTargetRef.current = null;
+      return;
+    }
+    setMessageJump(null);
+  }, [activeContext.type, activeContext.id, activeContext.channelId, savedJumpNonce]);
 
   useEffect(() => {
     if (isPainterMode) {
@@ -210,7 +374,7 @@ export default function Dashboard() {
     setTimeout(() => setToast(null), 3000)
   }
 
-  const updatePresence = async (status: 'active' | 'inactive' | 'dnd') => {
+  const updatePresence = async (status: 'active' | 'inactive' | 'dnd' | 'offline') => {
     if (!user) return
     try {
       const response = await fetch(`${API_BASE}/api/auth/status`, {
@@ -254,42 +418,62 @@ export default function Dashboard() {
     }
   }
 
+  const decryptConversationList = useCallback(async (rawList: any[], key: CryptoKey | null) => {
+    return Promise.all(rawList.map(async (conversation: any) => {
+      const lastMessage = conversation.lastMessage
+      if (!lastMessage?.content) return conversation
+      if (lastMessage.isSystemMessage) {
+        return { ...conversation, lastMessage: { ...lastMessage, preview: lastMessage.content } }
+      }
+
+      let preview = lastMessage.senderId === user?.userId ? 'You sent a message' : 'Encrypted message'
+      if (key) {
+        try {
+          let plaintext = ''
+          try {
+            plaintext = await decryptText(lastMessage.content, key, user?.userId)
+          } catch {
+            try {
+              const envelope = JSON.parse(lastMessage.content)
+              const candidate = lastMessage.senderId === user?.userId ? (envelope.s || envelope.r) : (envelope.r || envelope.s)
+              if (candidate) plaintext = await decryptText(candidate, key, user?.userId)
+            } catch {}
+          }
+          if (!plaintext) throw new Error('Decryption failed')
+          const payload = JSON.parse(plaintext)
+          if (typeof payload.text === 'string' && payload.text.trim()) preview = payload.text.trim()
+          else if (payload.mediaType === 'image') preview = 'Photo'
+          else if (payload.mediaType === 'video') preview = 'Video'
+          else if (payload.mediaType === 'audio') preview = 'Audio message'
+          else if (payload.mediaType === 'gif') preview = 'GIF'
+          else if (payload.mediaType === 'sticker') preview = 'Sticker'
+          else if (payload.fileName) preview = payload.fileName
+          else preview = 'Attachment'
+        } catch {
+          if (lastMessage.senderId !== user?.userId) preview = 'Encrypted message'
+        }
+      }
+      return { ...conversation, lastMessage: { ...lastMessage, preview } }
+    }))
+  }, [user?.userId])
+
+  const privateKeyRef = useRef<CryptoKey | null>(privateKey)
+  useEffect(() => {
+    privateKeyRef.current = privateKey
+    if (!privateKey) return
+    setConversations(prev => {
+      if (prev.length === 0) return prev
+      void decryptConversationList(prev, privateKey).then(setConversations)
+      return prev
+    })
+  }, [privateKey, decryptConversationList])
+
   const loadConversations = async () => {
     try {
       const response = await fetch(`${API_BASE}/api/auth/conversations`, { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } })
       const data = await response.json()
       if (data.ok) {
-        const withPreviews = await Promise.all(data.conversations.map(async (conversation: any) => {
-          const lastMessage = conversation.lastMessage
-          if (!lastMessage?.content) return conversation
-          if (lastMessage.isSystemMessage) {
-            return { ...conversation, lastMessage: { ...lastMessage, preview: lastMessage.content } }
-          }
-
-          let preview = lastMessage.senderId === user?.userId ? 'You sent a message' : 'Encrypted message'
-          if (privateKey) {
-            try {
-              let ciphertext = lastMessage.content
-              const envelope = JSON.parse(lastMessage.content)
-              if (envelope.e2ee) {
-                ciphertext = (envelope.s || envelope.r) ? (lastMessage.senderId === user?.userId ? envelope.s : envelope.r) : lastMessage.content
-              }
-              const plaintext = await decryptText(ciphertext, privateKey, user?.userId)
-              const payload = JSON.parse(plaintext)
-              if (typeof payload.text === 'string' && payload.text.trim()) preview = payload.text.trim()
-              else if (payload.mediaType === 'image') preview = 'Photo'
-              else if (payload.mediaType === 'video') preview = 'Video'
-              else if (payload.mediaType === 'audio') preview = 'Audio message'
-              else if (payload.mediaType === 'gif') preview = 'GIF'
-              else if (payload.mediaType === 'sticker') preview = 'Sticker'
-              else if (payload.fileName) preview = payload.fileName
-              else preview = 'Attachment'
-            } catch {
-              if (lastMessage.senderId !== user?.userId) preview = 'Encrypted message'
-            }
-          }
-          return { ...conversation, lastMessage: { ...lastMessage, preview } }
-        }))
+        const withPreviews = await decryptConversationList(data.conversations, privateKeyRef.current)
         setConversations(withPreviews)
       }
     } catch (e) { console.error(e) }
@@ -711,16 +895,17 @@ export default function Dashboard() {
   }, [addFriendsSearchQuery])
 
   useEffect(() => {
-    if (!isAuthenticated || !user) return
+    const authToken = token || localStorage.getItem('token')
+    if (!isAuthenticated || !user?.userId || !authToken) return
 
     const newSocket = io(SOCKET_URL, {
-      auth: { token: localStorage.getItem('token') }
+      auth: { token: authToken }
     })
     setSocket(newSocket)
 
     const loadOnlineUsers = async () => {
       try {
-        const response = await fetch(`${API_BASE}/api/auth/online`, { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } })
+        const response = await fetch(`${API_BASE}/api/auth/online`, { headers: { Authorization: `Bearer ${authToken}` } })
         const data = await response.json()
         if (data.ok) {
           setOnlineUsers(data.users);
@@ -728,31 +913,68 @@ export default function Dashboard() {
       } catch (e) { console.error('Failed to load online users:', e) }
     }
 
-    const loadRequests = async () => {
+    const loadBootstrap = async () => {
+      setIsLoadingActivity(true)
       try {
-        const [friendsRes, messagesRes] = await Promise.all([
-          fetch(`${API_BASE}/api/auth/friends/pending`, { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } }),
-          fetch(`${API_BASE}/api/auth/messages/requests`, { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } })
-        ])
-        
-        const friendsData = await friendsRes.json()
-        const messagesData = await messagesRes.json()
+        const response = await fetch(`${API_BASE}/api/auth/bootstrap`, {
+          headers: { Authorization: `Bearer ${authToken}` }
+        })
+        const data = await response.json()
+        if (!response.ok || !data.ok) throw new Error(data.message || 'Bootstrap failed')
 
-        if (friendsData.ok) {
-          setFriendRequests(friendsData.requests)
+        if (Array.isArray(data.onlineUsers)) setOnlineUsers(data.onlineUsers)
+        if (Array.isArray(data.friends)) setFriends(data.friends)
+        if (Array.isArray(data.groups)) setSpaces(data.groups)
+        if (Array.isArray(data.spaces)) setCommunitySpaces(data.spaces)
+        if (Array.isArray(data.pendingRequests)) setFriendRequests(data.pendingRequests)
+        if (Array.isArray(data.messageRequests)) setMessageRequests(data.messageRequests)
+        if (Array.isArray(data.activityUsers)) setActivityUsers(data.activityUsers)
+        if (Array.isArray(data.starredMessages)) setStarredMessages(data.starredMessages)
+        if (data.availableAssets) {
+          setCachedSpaceAssets(data.availableAssets.emojis || [], data.availableAssets.stickers || [])
         }
-        if (messagesData.ok) setMessageRequests(messagesData.requests)
-      } catch (e) { console.error(e) }
+        if (Array.isArray(data.blockedUsers)) {
+          setBlockedUserProfiles(data.blockedUsers)
+          setBlockedUsers(data.blockedUsers.map((b: User) => b.userId))
+        }
+        if (data.me) {
+          if (Array.isArray(data.me.nicknames)) {
+            const nicknameMap: Record<string, string> = {}
+            data.me.nicknames.forEach((n: any) => { nicknameMap[n.userId] = n.nickname })
+            setNicknames(nicknameMap)
+          }
+          if (data.me.oneTimeMessageCooldowns) setUserCooldowns(data.me.oneTimeMessageCooldowns)
+          if (data.me.oneTimeMessageAcceptedUsers) setAcceptedUsers(data.me.oneTimeMessageAcceptedUsers)
+        }
+        if (Array.isArray(data.notifications)) {
+          const visibleNotifications = data.notifications.filter((notification: { roomId: string; groupName?: string }) => {
+            const type = notification.groupName ? 'group' : 'dm';
+            return localStorage.getItem(`space_muted_${type}_${notification.roomId}`) !== 'true';
+          })
+          setMessageNotifications(visibleNotifications)
+          localStorage.setItem(notificationStorageKey, JSON.stringify(visibleNotifications))
+        }
+        if (Array.isArray(data.conversations)) {
+          const withPreviews = await decryptConversationList(data.conversations, privateKeyRef.current)
+          setConversations(withPreviews)
+        }
+      } catch (error) {
+        console.error('Bootstrap fallback to individual requests:', error)
+        loadOnlineUsers()
+        loadFriends()
+        loadConversations()
+        loadMessageNotifications()
+        loadSpaces()
+        loadCommunitySpaces()
+        loadNicknames()
+        void loadActivityFeed()
+        void refreshStarredMessages()
+      } finally {
+        setIsLoadingActivity(false)
+      }
     }
 
-    loadOnlineUsers()
-    loadFriends()
-    loadConversations()
-    loadMessageNotifications()
-    loadSpaces()
-    loadCommunitySpaces()
-    loadNicknames()
-    loadRequests()
+    void loadBootstrap()
 
     newSocket.on('user:online', (onlineUser: User) => setOnlineUsers(prev => {
       if (prev.some(u => u.userId === onlineUser.userId)) return prev;
@@ -772,6 +994,7 @@ export default function Dashboard() {
     }
     newSocket.on('message:receive', handleConversationMessage)
     newSocket.on('conversation:message', handleConversationMessage)
+    newSocket.on('message:edited', handleConversationMessage)
     const handleConversationRead = (receipt: any) => {
       setConversations(prev => prev.map(conversation =>
         conversation.roomId === receipt.roomId && conversation.lastMessage?.id === receipt.messageId
@@ -887,6 +1110,21 @@ export default function Dashboard() {
       }
     };
     newSocket.on('user:profile-updated', handleProfileUpdated);
+
+    const handleKeyUpdated = (data: { userId?: string; id?: string; username?: string; publicKey: string }) => {
+      if (data?.publicKey && data.userId) {
+        setFriends(prev => prev.map(f => f.userId === data.userId ? { ...f, publicKey: data.publicKey } : f));
+        setConversations(prev => prev.map(c => {
+          if (c.user?.userId === data.userId) return { ...c, user: { ...c.user, publicKey: data.publicKey } };
+          if (c.otherUser?.userId === data.userId) return { ...c, otherUser: { ...c.otherUser, publicKey: data.publicKey } };
+          return c;
+        }));
+        if (user?.userId === data.userId) {
+          setUser((prev: any) => prev ? { ...prev, publicKey: data.publicKey } : prev);
+        }
+      }
+    };
+    newSocket.on('user:public_key_updated', handleKeyUpdated);
     newSocket.on('group:created', loadSpaces)
     newSocket.on('group:settings-updated', loadSpaces)
     newSocket.on('group:members-updated', loadSpaces)
@@ -922,13 +1160,15 @@ export default function Dashboard() {
       newSocket.off('space:deleted', handleSpaceDeleted);
       newSocket.off('message:receive', handleConversationMessage);
       newSocket.off('conversation:message', handleConversationMessage);
+      newSocket.off('message:edited', handleConversationMessage);
       newSocket.off('message:read', handleConversationRead);
       newSocket.off('notification:new', handleNewNotification);
       newSocket.off('user:profile-updated', handleProfileUpdated);
+      newSocket.off('user:public_key_updated', handleKeyUpdated);
       newSocket.off('user:status', handleUserStatus);
       newSocket.disconnect();
     }
-  }, [isAuthenticated, user])
+  }, [isAuthenticated, user?.userId, token])
 
   // Automatically hide sidebar on mobile when context changes
   useEffect(() => {
@@ -975,10 +1215,81 @@ export default function Dashboard() {
     return conversations.reduce((acc, c) => acc + (Number(c.unreadCount) || (c.lastMessage && c.lastMessage.senderId !== user?.userId && !c.lastMessage.readBy?.includes(user?.userId) ? 1 : 0)), 0);
   }, [conversations, user?.userId]);
 
+  const folderSpaceIds = new Set(spaceFolders.flatMap(folder => folder.spaceIds));
+  const unfiledCommunitySpaces = communitySpaces.filter(space => !folderSpaceIds.has(String(space._id)));
+  const activeFolder = spaceFolders.find(folder => folder.id === openFolderId) || null;
+  const activeFolderSpaces = activeFolder
+    ? activeFolder.spaceIds.map(id => communitySpaces.find(space => String(space._id) === id)).filter((space): space is any => Boolean(space))
+    : [];
+
+  const renderCommunitySpaceButton = (space: any) => {
+    const id = String(space._id)
+    const selected = activeContext.type === 'server' && activeContext.id === id
+    return (
+      <button
+        key={id}
+        type="button"
+        draggable
+        onDragStart={event => {
+          event.dataTransfer.setData('text/space-id', id)
+          event.dataTransfer.effectAllowed = 'move'
+          setDraggingSpaceId(id)
+        }}
+        onDragEnd={() => { setDraggingSpaceId(''); setDragOverFolderId('') }}
+        onClick={() => { setActiveContext({ type: 'server', id, name: space.name }); setMainView('chat') }}
+        className={`w-11 h-11 rounded-xl flex items-center justify-center text-sm font-bold transition-all ${selected ? 'bg-[var(--app-surface-hover)] text-[var(--app-accent)] ring-1 ring-[var(--app-accent)]/50' : 'bg-[var(--app-surface)] text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)]'} ${draggingSpaceId === id ? 'opacity-40' : 'hover:scale-105'}`}
+        title={`${space.name} — drag into a folder`}
+      >
+        {space.icon ? <img src={space.icon} alt="" className="h-full w-full rounded-xl object-cover" /> : space.name?.slice(0, 2).toUpperCase() || <Globe2 className="w-5 h-5" />}
+      </button>
+    )
+  }
+
+  const renderFolderSpaceRow = (space: any) => {
+    const id = String(space._id)
+    return (
+      <div
+        key={id}
+        draggable
+        onDragStart={event => {
+          event.dataTransfer.setData('text/space-id', id)
+          event.dataTransfer.effectAllowed = 'move'
+          setDraggingSpaceId(id)
+        }}
+        onDragEnd={() => { setDraggingSpaceId(''); setDragOverFolderId('') }}
+        className="group/folderrow flex items-center gap-2 rounded-lg p-1.5 hover:bg-[var(--app-surface-hover)]"
+      >
+        <button
+          type="button"
+          onClick={() => { setActiveContext({ type: 'server', id, name: space.name }); setMainView('chat'); setOpenFolderId('') }}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        >
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[var(--app-surface)] text-[11px] font-bold">
+            {space.icon ? <img src={space.icon} alt="" className="h-full w-full object-cover" /> : space.name?.slice(0, 2).toUpperCase() || <Globe2 className="w-4 h-4" />}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-semibold text-[var(--text-primary)]">{space.name}</span>
+            <span className="block text-[10px] text-[var(--text-secondary)]">Drag to another folder</span>
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => assignSpaceToFolder(id, null)}
+          title="Remove from folder"
+          aria-label={`Remove ${space.name} from folder`}
+          className="rounded-md p-1 text-[var(--text-secondary)] opacity-0 transition-opacity hover:bg-[var(--app-surface)] hover:text-rose-400 group-hover/folderrow:opacity-100"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    )
+  }
+
+
   return (
     <CallProvider socket={socket} user={user} onNotice={(msg, type) => showToast(msg, type)}>
       <CallOverlay />
-            <div className="dashboard-shell h-screen w-full max-w-full min-w-0 bg-[var(--app-bg)] flex font-sans overflow-hidden transition-colors duration-200">
+            <div className={`dashboard-shell h-screen w-full max-w-full min-w-0 bg-[var(--app-bg)] flex font-sans overflow-hidden transition-colors duration-200 ${isMobile && !activeContext.id ? 'pb-[calc(64px+env(safe-area-inset-bottom,0px))]' : ''}`}>
       {/* Left Navigation Rail (Server/Space Switcher) */}
       <div className={`dashboard-rail w-16 flex flex-col items-center py-3 gap-2 border-r border-[var(--app-border)] shrink-0 z-10 bg-[var(--app-panel)] overflow-y-auto ${isMobile && activeContext.id ? "hidden" : "flex"}`}>
 
@@ -1005,11 +1316,58 @@ export default function Dashboard() {
           <Globe2 className="w-5 h-5" />
         </button>
 
-        {communitySpaces.map((space) => (
-          <button key={String(space._id)} onClick={() => { setActiveContext({ type: 'server', id: String(space._id), name: space.name }); setMainView('chat') }} className={`w-11 h-11 rounded-xl flex items-center justify-center text-sm font-bold transition-all ${activeContext.type === 'server' && activeContext.id === String(space._id) ? 'bg-[var(--app-surface-hover)] text-[var(--app-accent)] ring-1 ring-[var(--app-accent)]/50' : 'bg-[var(--app-surface)] text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)]'}`} title={space.name}>
-            {space.icon ? <img src={space.icon} alt="" className="h-full w-full rounded-xl object-cover" /> : space.name?.slice(0, 2).toUpperCase() || <Globe2 className="w-5 h-5" />}
-          </button>
-        ))}
+        {unfiledCommunitySpaces.map(space => renderCommunitySpaceButton(space))}
+
+        {spaceFolders.map(folder => {
+          const count = folder.spaceIds.filter(id => communitySpaces.some(space => String(space._id) === id)).length
+          const isOpen = openFolderId === folder.id
+          return (
+            <button
+              key={folder.id}
+              type="button"
+              onClick={event => {
+                const rect = event.currentTarget.getBoundingClientRect()
+                setFolderFlyoutTop(Math.max(12, Math.min(rect.top, window.innerHeight - 380)))
+                setOpenFolderId(current => current === folder.id ? '' : folder.id)
+              }}
+              onDragOver={event => {
+                if (!event.dataTransfer.types.includes('text/space-id')) return
+                event.preventDefault()
+                setDragOverFolderId(folder.id)
+              }}
+              onDragLeave={() => setDragOverFolderId(current => current === folder.id ? '' : current)}
+              onDrop={event => {
+                event.preventDefault()
+                const spaceId = event.dataTransfer.getData('text/space-id')
+                setDragOverFolderId('')
+                setDraggingSpaceId('')
+                if (spaceId) assignSpaceToFolder(spaceId, folder.id)
+              }}
+              className={`relative w-11 h-11 rounded-xl flex items-center justify-center transition-all folder-pop ${isOpen ? 'ring-2 ring-white/40' : ''} ${dragOverFolderId === folder.id ? 'rail-drag-over scale-110' : 'hover:scale-105'}`}
+              style={{ background: `${folder.color}26`, border: `1px solid ${folder.color}${dragOverFolderId === folder.id ? 'cc' : '66'}`, color: folder.color }}
+              title={`${folder.name}${count ? ` · ${count} Space${count === 1 ? '' : 's'}` : ' · drop a Space here'}`}
+            >
+              <Folder className="w-5 h-5" style={{ fill: `${folder.color}33` }} />
+              {count > 0 && <span className="absolute -bottom-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-black text-white shadow" style={{ background: folder.color }}>{count > 9 ? '9+' : count}</span>}
+            </button>
+          )
+        })}
+
+        <button
+          type="button"
+          onClick={() => openFolderEditor()}
+          onDragOver={event => { if (event.dataTransfer.types.includes('text/space-id')) event.preventDefault() }}
+          onDrop={event => {
+            event.preventDefault()
+            const spaceId = event.dataTransfer.getData('text/space-id')
+            setDraggingSpaceId('')
+            if (spaceId) openFolderEditor(undefined, spaceId)
+          }}
+          className="w-11 h-11 rounded-xl flex items-center justify-center border border-dashed border-[var(--app-border)] text-[var(--text-secondary)] transition-all hover:border-[var(--app-accent)]/60 hover:text-[var(--app-accent)]"
+          title="New Space folder — drop a Space here to add it"
+        >
+          <FolderPlus className="w-5 h-5" />
+        </button>
 
         {communitySpaces.length > 0 && <div className="w-8 h-px bg-[var(--app-border)] my-1" />}
 
@@ -1032,6 +1390,50 @@ export default function Dashboard() {
           <Users className="w-6 h-6" />
         </button>
       </div>
+
+      {activeFolder && (
+        <>
+          <div className="fixed inset-y-0 left-16 right-0 z-40" onClick={() => setOpenFolderId('')} />
+          <div
+            className="folder-pop fixed z-50 flex w-72 flex-col overflow-hidden rounded-2xl border border-[var(--app-border)] bg-[var(--app-panel)] shadow-2xl"
+            style={{ left: 76, top: folderFlyoutTop, maxHeight: 'min(420px, calc(100vh - 32px))' }}
+            onDragOver={event => { if (event.dataTransfer.types.includes('text/space-id')) event.preventDefault() }}
+            onDrop={event => {
+              event.preventDefault()
+              const spaceId = event.dataTransfer.getData('text/space-id')
+              setDraggingSpaceId('')
+              if (spaceId) assignSpaceToFolder(spaceId, activeFolder.id)
+            }}
+          >
+            <div className="flex items-center gap-2 border-b border-[var(--app-border)] px-3 py-2.5" style={{ background: `${activeFolder.color}1a` }}>
+              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: activeFolder.color }} />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-bold text-[var(--text-primary)]">{activeFolder.name}</p>
+                <p className="text-[10px] text-[var(--text-secondary)]">{activeFolderSpaces.length} Space{activeFolderSpaces.length === 1 ? '' : 's'} · drop Spaces to add</p>
+              </div>
+              <button type="button" onClick={() => openFolderEditor(activeFolder)} title="Rename or recolor folder" aria-label="Edit folder" className="rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--app-surface)] hover:text-[var(--text-primary)]"><Pencil className="h-3.5 w-3.5" /></button>
+              <button type="button" onClick={() => deleteFolder(activeFolder.id)} title="Delete folder (Spaces stay)" aria-label="Delete folder" className="rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--app-surface)] hover:text-rose-400"><Trash2 className="h-3.5 w-3.5" /></button>
+            </div>
+            <div className="min-h-12 flex-1 space-y-0.5 overflow-y-auto p-2">
+              {activeFolderSpaces.map(space => renderFolderSpaceRow(space))}
+              {activeFolderSpaces.length === 0 && (
+                <div className="flex flex-col items-center gap-1 rounded-xl border border-dashed border-[var(--app-border)] px-4 py-6 text-center">
+                  <Folder className="h-6 w-6" style={{ color: activeFolder.color }} />
+                  <p className="text-xs font-semibold text-[var(--text-primary)]">This folder is empty</p>
+                  <p className="text-[10px] leading-relaxed text-[var(--text-secondary)]">Drag any Space from the rail onto this folder to tuck it away.</p>
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => openFolderEditor(activeFolder)}
+              className="flex items-center justify-center gap-1.5 border-t border-[var(--app-border)] px-3 py-2 text-[11px] font-semibold text-[var(--text-secondary)] transition-colors hover:bg-[var(--app-surface-hover)] hover:text-[var(--app-accent)]"
+            >
+              <Pencil className="h-3 w-3" /> Customize name & color
+            </button>
+          </div>
+        </>
+      )}
 
       {/* Secondary Navigation Sidebar */}
       <div className={`dashboard-sidebar
@@ -1094,14 +1496,53 @@ export default function Dashboard() {
         <div className="flex-1 overflow-y-auto px-2 py-1 custom-scrollbar">
           {/* Saved Notes */}
           <button
-            onClick={() => { setActiveContext({ type: 'dms', id: user?.userId || '' }); if (isMobile) setSidebarOpen(false); }}
-            className="w-full flex items-center gap-3 px-2 py-1.5 rounded hover:bg-[var(--app-surface-hover)] transition-colors text-left mb-1"
+            onClick={() => { setActiveContext({ type: 'dms', id: user?.userId || '' }); setMainView('chat'); if (isMobile) setSidebarOpen(false); }}
+            className={`w-full flex items-center gap-3 px-2 py-1.5 rounded transition-colors text-left mb-1 ${
+              mainView === 'chat' && activeContext.type === 'dms' && activeContext.id === user?.userId
+                ? 'bg-[var(--app-surface-hover)] text-[var(--app-accent)] font-semibold'
+                : 'hover:bg-[var(--app-surface-hover)]'
+            }`}
           >
             <div className="w-8 h-8 rounded-lg bg-[var(--app-accent)]/20 flex items-center justify-center shrink-0">
               <MessageCircle className="w-4 h-4 text-[var(--app-accent)]" />
             </div>
             <div className="flex-1 min-w-0">
               <p className="font-medium text-sm text-[var(--text-primary)]">Saved Notes</p>
+            </div>
+          </button>
+          <button
+            onClick={() => { setShowStarredMessages(true); if (isMobile) setSidebarOpen(false); }}
+            className="w-full flex items-center gap-3 px-2 py-1.5 rounded hover:bg-[var(--app-surface-hover)] transition-colors text-left mb-1"
+          >
+            <div className="w-8 h-8 rounded-lg bg-amber-400/15 flex items-center justify-center shrink-0">
+              <Star className="w-4 h-4 text-amber-300 fill-current" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="font-medium text-sm text-[var(--text-primary)]">Starred Messages</p>
+            </div>
+            {starredMessages.length > 0 && (
+              <span className="rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-black text-amber-300">{starredMessages.length > 99 ? '99+' : starredMessages.length}</span>
+            )}
+          </button>
+
+          {/* Discover Spaces */}
+          <button
+            onClick={() => {
+              setMainView('discover');
+              void loadPublicSpaces();
+              if (isMobile) setSidebarOpen(false);
+            }}
+            className={`w-full flex items-center gap-3 px-2 py-1.5 rounded transition-colors text-left mb-1 ${
+              mainView === 'discover'
+                ? 'bg-[var(--app-surface-hover)] text-[var(--app-accent)] font-semibold ring-1 ring-[var(--app-accent)]/30'
+                : 'hover:bg-[var(--app-surface-hover)]'
+            }`}
+          >
+            <div className="w-8 h-8 rounded-lg bg-emerald-500/15 flex items-center justify-center shrink-0">
+              <Compass className="w-4 h-4 text-emerald-400" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="font-medium text-sm text-[var(--text-primary)]">Discover Spaces</p>
             </div>
           </button>
 
@@ -1214,21 +1655,6 @@ export default function Dashboard() {
 
         {/* Bottom User Control Bar */}
         <div ref={statusMenuRef} className="relative h-[52px] px-2 border-t border-[var(--app-border)] bg-[var(--app-surface)] flex items-center gap-2 shrink-0">
-          {/* Floating Status Note Bubble Button */}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowNoteModal(true);
-            }}
-            title={user?.customActivity || (user as any)?.note?.text || "Click to set status note"}
-            className="group relative flex items-center justify-center w-8 h-8 rounded-full bg-[var(--app-panel)] border border-[var(--app-border)] hover:border-[var(--app-accent)] hover:bg-[var(--app-surface-hover)] text-sm transition-all shadow-xs shrink-0 cursor-pointer"
-          >
-            <span className="group-hover:scale-110 transition-transform">💭</span>
-            {Boolean(user?.customActivity || (user as any)?.note?.text) && (
-              <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--app-accent)] ring-1 ring-[var(--app-surface)]" />
-            )}
-          </button>
           <button
             onClick={() => setSelectedProfile(user)}
             className="flex items-center gap-2 flex-1 p-1.5 rounded hover:bg-[var(--app-surface-hover)] transition-colors"
@@ -1239,18 +1665,20 @@ export default function Dashboard() {
               </div>
               <div className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--app-surface)] ${
                 (user as any)?.status === 'active' ? 'bg-green-500' : 
-                (user as any)?.status === 'inactive' ? 'bg-yellow-500' : 
-                (user as any)?.status === 'dnd' ? 'bg-red-500' : 'bg-gray-500'
+                (user as any)?.status === 'inactive' ? 'bg-amber-400' : 
+                (user as any)?.status === 'dnd' ? 'bg-red-500' : 'bg-zinc-400'
               }`} />
             </div>
             <div className="flex-1 min-w-0">
               <p className="text-sm font-semibold text-[var(--text-primary)] truncate">{user?.displayName || user?.username}</p>
-              <p className="text-xs text-[var(--text-secondary)] truncate">{(user as any)?.status === 'dnd' ? 'Do not disturb' : (user as any)?.status === 'inactive' ? 'Idle' : 'Online'}</p>
+              <p className="text-xs text-[var(--text-secondary)] truncate">
+                {(user as any)?.status === 'dnd' ? 'Do Not Disturb' : (user as any)?.status === 'inactive' ? 'Idle' : (user as any)?.status === 'offline' ? 'Invisible' : 'Online'}
+              </p>
             </div>
           </button>
           <div className="flex items-center gap-0.5">
             <button onClick={() => setIsStatusMenuOpen(open => !open)} aria-label="Set presence" aria-expanded={isStatusMenuOpen} title="Set presence" className="p-2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)] rounded transition-colors">
-              <span className={`block w-3 h-3 rounded-full border-2 border-[var(--app-surface)] ${(user as any)?.status === 'dnd' ? 'bg-red-500' : (user as any)?.status === 'inactive' ? 'bg-amber-400' : 'bg-green-500'}`} />
+              <span className={`block w-3 h-3 rounded-full border-2 border-[var(--app-surface)] ${(user as any)?.status === 'dnd' ? 'bg-red-500' : (user as any)?.status === 'inactive' ? 'bg-amber-400' : (user as any)?.status === 'offline' ? 'bg-zinc-400' : 'bg-green-500'}`} />
             </button>
             <button
               onClick={() => setIsSettingsOpen(true)}
@@ -1260,15 +1688,24 @@ export default function Dashboard() {
             </button>
           </div>
           {isStatusMenuOpen && (
-            <div className="absolute bottom-14 right-12 z-50 w-48 rounded-xl border border-[var(--app-border)] bg-[var(--app-panel)] p-1.5 shadow-xl">
+            <div className="absolute bottom-14 right-12 z-50 w-52 rounded-xl border border-[var(--app-border)] bg-[var(--app-panel)] p-1.5 shadow-xl">
               {([
-                { value: 'active', label: 'Online', color: 'bg-green-500' },
-                { value: 'inactive', label: 'Idle', color: 'bg-amber-400' },
-                { value: 'dnd', label: 'Do not disturb', color: 'bg-red-500' }
+                { value: 'active', label: 'Online', desc: 'Visible to everyone', color: 'bg-green-500' },
+                { value: 'inactive', label: 'Idle', desc: 'Away from keyboard', color: 'bg-amber-400' },
+                { value: 'dnd', label: 'Do Not Disturb', desc: 'Mute sounds', color: 'bg-red-500' },
+                { value: 'offline', label: 'Invisible', desc: 'Appear offline to everyone', color: 'bg-zinc-400' }
               ] as const).map(option => (
-                <button key={option.value} onClick={() => void updatePresence(option.value)} className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)]">
-                  <span className={`w-2.5 h-2.5 rounded-full ${option.color}`} />{option.label}
-                  {(user as any)?.status === option.value && <CheckCircle2 className="w-4 h-4 ml-auto text-[var(--app-accent)]" />}
+                <button
+                  key={option.value}
+                  onClick={() => void updatePresence(option.value)}
+                  className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)] transition-colors"
+                >
+                  <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${option.color}`} />
+                  <div className="flex-1 min-w-0">
+                    <p className="font-medium text-xs text-[var(--text-primary)] leading-tight">{option.label}</p>
+                    <p className="text-[10px] text-[var(--text-secondary)] leading-tight">{option.desc}</p>
+                  </div>
+                  {(user as any)?.status === option.value && <CheckCircle2 className="w-4 h-4 ml-auto text-[var(--app-accent)] shrink-0" />}
                 </button>
               ))}
             </div>
@@ -1289,188 +1726,374 @@ export default function Dashboard() {
         {/* Mobile Header */}
         {isMobile && activeContext.type !== 'server' && !activeContext.id && (
           <div className="h-12 px-4 flex items-center justify-between border-b border-[var(--app-border)] bg-[var(--app-surface)] shrink-0">
-            <button onClick={() => setSidebarOpen(true)} className="p-2 text-[var(--text-primary)] rounded active:bg-[var(--app-surface-hover)]">
+            <button onClick={() => setSidebarOpen(true)} className="p-2 text-[var(--text-primary)] rounded min-h-[44px] min-w-[44px] flex items-center justify-center active:bg-[var(--app-surface-hover)]" aria-label="Open menu">
               <Menu className="w-5 h-5" />
             </button>
-            <h2 className="font-semibold text-[var(--text-primary)]">{activeContext.name || (mainView === 'friends' ? 'Friends' : 'Direct Messages')}</h2>
-            <div className="w-8" />
+            <h2 className="font-semibold text-[var(--text-primary)]">
+              {activeContext.name || (
+                mainView === 'friends' ? 'Friends' :
+                mainView === 'activity' ? 'Active Now' :
+                mainView === 'discover' ? 'Discover Spaces' :
+                'Direct Messages'
+              )}
+            </h2>
+            <button
+              type="button"
+              onClick={() => setShowAddFriendsModal(true)}
+              className="p-2 text-[var(--app-accent)] rounded min-h-[44px] min-w-[44px] flex items-center justify-center active:bg-[var(--app-surface-hover)]"
+              aria-label="Add friend"
+            >
+              <UserPlus className="w-5 h-5" />
+            </button>
           </div>
         )}
 
         {/* Chat Content */}
-        {mainView === 'friends' ? (
-          <div className="flex-1 flex flex-col bg-[var(--app-bg)]">
-            <div className="h-12 px-6 flex items-center justify-between border-b border-[var(--app-border)] bg-[var(--app-surface)] shrink-0">
-              <h2 className="font-bold text-[var(--text-primary)]">Friends</h2>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setShowAddFriendsModal(true)}
-                  className="px-3 py-1.5 bg-[var(--app-accent)] hover:bg-[var(--app-accent-hover)] text-white rounded-lg text-sm font-medium transition-colors flex items-center gap-2"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  Add Friends
-                </button>
+        {mainView === 'activity' ? (
+          <div className="flex-1 flex flex-col min-w-0 overflow-hidden bg-[var(--app-bg)]">
+            <ActiveNowPanel
+              fullWidth
+              activeUsers={activityUsers}
+              onlineFriends={onlineUsers}
+              currentUser={user}
+              currentUserId={user?.userId}
+              onViewProfile={(profile) => setSelectedProfile(profile)}
+              onOpenSetNote={() => setSelectedProfile(user)}
+              onReplyToNote={(targetUser, note, replyText) => {
+                setActiveContext({ type: 'dms', id: targetUser.userId, name: targetUser.displayName || targetUser.username });
+                setMainView('chat');
+                setTimeout(() => {
+                  window.dispatchEvent(new CustomEvent('space:reply-to-note', {
+                    detail: { targetUser, note, replyText }
+                  }));
+                }, 150);
+              }}
+              onMessageUser={(id, name) => {
+                setActiveContext({ type: 'dms', id, name });
+                setMainView('chat');
+              }}
+            />
+          </div>
+        ) : mainView === 'friends' ? (
+          <div className="flex-1 flex flex-row overflow-hidden bg-[var(--app-bg)]">
+            {/* Center: Friends List matching Screenshot 1 */}
+            <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+              {/* Discord-style Friends Subnav Header */}
+              <div className="h-12 px-4 flex items-center justify-between border-b border-[var(--app-border)] bg-[var(--app-surface)] shrink-0 gap-3">
+                <div className="flex items-center gap-3 overflow-x-auto custom-scrollbar">
+                  <div className="flex items-center gap-2 font-bold text-sm text-[var(--text-primary)] shrink-0 pr-3 border-r border-[var(--app-border)]">
+                    <Users className="w-5 h-5 text-[var(--text-secondary)]" />
+                    <span>Friends</span>
+                  </div>
+
+                  {/* Tabs */}
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      onClick={() => setFriendsTab('online')}
+                      className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+                        friendsTab === 'online'
+                          ? 'bg-[var(--app-surface-hover)] text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)]/50'
+                      }`}
+                    >
+                      Online
+                    </button>
+                    <button
+                      onClick={() => setFriendsTab('all')}
+                      className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+                        friendsTab === 'all'
+                          ? 'bg-[var(--app-surface-hover)] text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)]/50'
+                      }`}
+                    >
+                      All
+                    </button>
+                    <button
+                      onClick={() => setFriendsTab('requests')}
+                      className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors flex items-center gap-1.5 ${
+                        friendsTab === 'requests'
+                          ? 'bg-[var(--app-surface-hover)] text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)]/50'
+                      }`}
+                    >
+                      <span>Pending</span>
+                      {friendRequests.length > 0 && (
+                        <span className="w-4 h-4 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">
+                          {friendRequests.length}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      onClick={() => setFriendsTab('blocked')}
+                      className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+                        friendsTab === 'blocked'
+                          ? 'bg-[var(--app-surface-hover)] text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)]/50'
+                      }`}
+                    >
+                      Blocked
+                    </button>
+
+                    <button
+                      onClick={() => setShowAddFriendsModal(true)}
+                      className="ml-2 px-2.5 py-1 rounded-md text-xs font-bold bg-[#23a55a] hover:bg-[#1f9350] text-white transition-all shadow-xs"
+                    >
+                      Add Friend
+                    </button>
+                  </div>
+                </div>
+
                 <button
                   onClick={() => setMainView('chat')}
-                  className="p-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)] rounded transition-colors"
+                  className="p-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)] rounded-lg transition-colors shrink-0"
                   title="Back to Chat"
                 >
-                  <MessageCircle className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-            <div className="flex-1 overflow-y-auto p-6">
-              {/* Category Pills */}
-              <div className="flex gap-2 mb-4">
-                <button
-                  onClick={() => setFriendsTab('online')}
-                  className={`px-4 py-2 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${
-                    friendsTab === 'online'
-                      ? 'bg-[var(--app-accent)] text-white'
-                      : 'bg-[var(--app-surface)] text-[var(--text-secondary)] hover:bg-[var(--app-surface-hover)]'
-                  }`}
-                >
-                  Online
-                </button>
-                <button
-                  onClick={() => setFriendsTab('all')}
-                  className={`px-4 py-2 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${
-                    friendsTab === 'all'
-                      ? 'bg-[var(--app-accent)] text-white'
-                      : 'bg-[var(--app-surface)] text-[var(--text-secondary)] hover:bg-[var(--app-surface-hover)]'
-                  }`}
-                >
-                  All Friends
-                </button>
-                <button
-                  onClick={() => setFriendsTab('requests')}
-                  className={`px-4 py-2 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${
-                    friendsTab === 'requests'
-                      ? 'bg-[var(--app-accent)] text-white'
-                      : 'bg-[var(--app-surface)] text-[var(--text-secondary)] hover:bg-[var(--app-surface-hover)]'
-                  }`}
-                >
-                  Requests {friendRequests.length > 0 && `(${friendRequests.length})`}
-                </button>
-                <button
-                  onClick={() => setFriendsTab('blocked')}
-                  className={`px-4 py-2 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${
-                    friendsTab === 'blocked'
-                      ? 'bg-[var(--app-accent)] text-white'
-                      : 'bg-[var(--app-surface)] text-[var(--text-secondary)] hover:bg-[var(--app-surface-hover)]'
-                  }`}
-                >
-                  Blocked {blockedUserProfiles.length > 0 && `(${blockedUserProfiles.length})`}
+                  <MessageCircle className="w-4 h-4" />
                 </button>
               </div>
 
-              {/* Content */}
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {friendsTab === 'online' && (
+              {/* Friends Main Scroll Area */}
+              <div className="flex-1 overflow-y-auto px-6 py-4 custom-scrollbar">
+                {(friendsTab === 'online' || friendsTab === 'all') && (
                   <>
-                    {friends.filter(f => onlineUsers.some(u => u.userId === f.userId)).length === 0 ? (
-                      <p className="text-center text-[var(--text-secondary)] py-8 col-span-full">No friends online</p>
-                    ) : (
-                      friends.filter(f => onlineUsers.some(u => u.userId === f.userId)).map((friend) => (
-                        <div key={friend.userId} className="flex items-center gap-3 p-4 rounded-2xl border border-[var(--app-border)] hover:border-[var(--app-accent)] transition-all group glass-panel hover:-translate-y-1 hover:shadow-xl sidebar-item">
-                          <div className="relative">
-                            <div className="w-12 h-12 rounded-full bg-gradient-to-br from-[var(--app-accent)] to-[var(--app-accent-hover)] flex items-center justify-center text-white text-lg font-bold overflow-hidden shadow-sm">
-                              {friend.avatar ? <img src={friend.avatar} alt="" className="w-full h-full object-cover" /> : friend.username[0].toUpperCase()}
-                            </div>
-                            <div className="absolute bottom-0 right-0 w-3.5 h-3.5 bg-green-500 rounded-full border-2 border-[var(--app-panel)]" />
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <p className="font-bold text-sm text-[var(--text-primary)] truncate group-hover:text-[var(--app-accent)] transition-colors">{getDisplayName(friend)}</p>
-                            <p className="text-xs text-[var(--text-secondary)] truncate">Online</p>
-                          </div>
-                          <button
-                            onClick={() => { setActiveContext({ type: 'dms', id: friend.userId }); setMainView('chat'); setSearchQuery(''); setSearchResults([]); }}
-                            className="px-4 py-2 bg-[var(--app-accent)] hover:bg-[var(--app-accent-hover)] text-white rounded-xl text-sm font-bold shadow-md transition-all hover:scale-105"
+                    {/* Search Bar matching Screenshot 1 */}
+                    <div className="relative mb-5">
+                      <Search className="w-4 h-4 text-[var(--text-secondary)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={friendFilterQuery}
+                        onChange={(e) => setFriendFilterQuery(e.target.value)}
+                        placeholder="Search"
+                        className="w-full bg-[var(--bg-input,var(--app-surface))] border border-[var(--border-input,var(--app-border))] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] rounded-lg py-1.5 pl-9 pr-8 text-xs font-medium focus:outline-none focus:border-[var(--app-accent)] transition-all"
+                      />
+                      {friendFilterQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setFriendFilterQuery('')}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Section Count Header */}
+                    <div className="mb-2 px-1">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                        {friendsTab === 'online' ? `Online — ${filteredFriends.length}` : `All Friends — ${filteredFriends.length}`}
+                      </span>
+                    </div>
+
+                    {/* List of Friend Rows */}
+                    <div className="divide-y divide-[var(--app-border)]/40 border-b border-[var(--app-border)]/40">
+                      {filteredFriends.map((friend) => {
+                        const isOnline = onlineUsers.some(u => u.userId === friend.userId);
+                        const activeItem = activityUsers.find(a => a.userId === friend.userId);
+                        const friendNote = activeItem?.note || friend.note;
+
+                        return (
+                          <div
+                            key={friend.userId}
+                            onClick={() => {
+                              setActiveContext({ type: 'dms', id: friend.userId, name: getDisplayName(friend) });
+                              setMainView('chat');
+                            }}
+                            className="group flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-[var(--app-surface-hover)] transition-colors cursor-pointer"
                           >
-                            Chat
-                          </button>
+                            {/* Avatar & Names & Subtext */}
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                              <div className="relative shrink-0">
+                                <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[var(--app-accent)] to-[var(--app-accent-hover)] flex items-center justify-center font-bold text-white text-sm overflow-hidden shadow-xs">
+                                  {friend.avatar ? (
+                                    <img src={friend.avatar} alt="" className="w-full h-full object-cover" />
+                                  ) : (
+                                    friend.username[0]?.toUpperCase()
+                                  )}
+                                </div>
+                                <span
+                                  className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[var(--app-surface)] ${
+                                    friend.status === 'dnd' ? 'bg-red-500' :
+                                    friend.status === 'inactive' ? 'bg-amber-400' :
+                                    isOnline ? 'bg-emerald-500' : 'bg-zinc-500'
+                                  }`}
+                                />
+                              </div>
+
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-bold text-sm text-[var(--text-primary)] group-hover:text-[var(--app-accent)] transition-colors truncate">
+                                    {getDisplayName(friend)}
+                                  </span>
+                                  <span className="text-xs text-[var(--text-secondary)] opacity-0 group-hover:opacity-100 transition-opacity truncate">
+                                    @{friend.username}
+                                  </span>
+                                </div>
+
+                                {/* Subtext matching Screenshot 1 */}
+                                <div className="text-xs text-[var(--text-secondary)] truncate flex items-center gap-1.5 mt-0.5">
+                                  {friendNote?.text || friendNote?.emoji ? (
+                                    <span className="truncate flex items-center gap-1 text-[var(--text-primary)] font-medium">
+                                      {friendNote.customEmoji ? (
+                                        <img src={friendNote.customEmoji.url} alt="" className="w-3.5 h-3.5 object-contain shrink-0" />
+                                      ) : friendNote.emoji ? (
+                                        <span className="text-xs leading-none shrink-0">{friendNote.emoji}</span>
+                                      ) : (
+                                        <span className="text-xs shrink-0">💭</span>
+                                      )}
+                                      <span className="truncate">{friendNote.text || 'Status Note'}</span>
+                                    </span>
+                                  ) : (
+                                    <span>
+                                      {friend.status === 'dnd' ? 'Do Not Disturb' :
+                                       friend.status === 'inactive' ? 'Idle' :
+                                       isOnline ? 'Online' : 'Offline'}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Actions on hover */}
+                            <div className="flex items-center gap-1 shrink-0 ml-2" onClick={(e) => e.stopPropagation()}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveContext({ type: 'dms', id: friend.userId, name: getDisplayName(friend) });
+                                  setMainView('chat');
+                                }}
+                                className="w-9 h-9 rounded-full bg-[var(--app-surface)] hover:bg-[var(--app-surface-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors"
+                                title="Message"
+                              >
+                                <MessageCircle size={16} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedProfile(friend)}
+                                className="w-9 h-9 rounded-full bg-[var(--app-surface)] hover:bg-[var(--app-surface-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors"
+                                title="View Profile"
+                              >
+                                <MoreVertical size={16} />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      {filteredFriends.length === 0 && (
+                        <div className="py-12 text-center">
+                          <p className="text-xs text-[var(--text-secondary)]">
+                            {friendFilterQuery
+                              ? 'No friends found matching your search.'
+                              : friendsTab === 'online'
+                              ? 'No friends online right now.'
+                              : 'No friends yet. Add some to get started!'}
+                          </p>
                         </div>
-                      ))
-                    )}
+                      )}
+                    </div>
                   </>
                 )}
 
-                {friendsTab === 'all' && (
-                  <>
-                    {friends.length === 0 ? (
-                      <p className="text-center text-[var(--text-secondary)] py-8 col-span-full">No friends yet</p>
-                    ) : (
-                      friends.map((friend) => (
-                        <div key={friend.userId} className="flex items-center gap-3 p-4 rounded-2xl border border-[var(--app-border)] hover:border-[var(--app-accent)] transition-all group glass-panel hover:-translate-y-1 hover:shadow-xl sidebar-item">
-                          <div className="relative">
-                            <div className="w-12 h-12 rounded-full bg-gradient-to-br from-[var(--app-accent)] to-[var(--app-accent-hover)] flex items-center justify-center text-white text-lg font-bold overflow-hidden shadow-sm">
-                              {friend.avatar ? <img src={friend.avatar} alt="" className="w-full h-full object-cover" /> : friend.username[0].toUpperCase()}
-                            </div>
-                            <div className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full border-2 border-[var(--app-panel)] ${
-                              onlineUsers.some(u => u.userId === friend.userId) ? 'bg-green-500' : 'bg-gray-400'
-                            }`} />
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <p className="font-bold text-sm text-[var(--text-primary)] truncate group-hover:text-[var(--app-accent)] transition-colors">{getDisplayName(friend)}</p>
-                            <p className="text-xs text-[var(--text-secondary)] truncate">{onlineUsers.some(u => u.userId === friend.userId) ? 'Online' : 'Offline'}</p>
-                          </div>
-                          <button
-                            onClick={() => { setActiveContext({ type: 'dms', id: friend.userId }); setMainView('chat'); setSearchQuery(''); setSearchResults([]); }}
-                            className="px-4 py-2 bg-[var(--app-accent)] hover:bg-[var(--app-accent-hover)] text-white rounded-xl text-sm font-bold shadow-md transition-all hover:scale-105"
-                          >
-                            Chat
-                          </button>
-                        </div>
-                      ))
-                    )}
-                  </>
-                )}
-
+                {/* Friend Requests Tab */}
                 {friendsTab === 'requests' && (
-                  <>
+                  <div className="space-y-3">
+                    <div className="mb-2 px-1">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                        Pending Requests — {friendRequests.length}
+                      </span>
+                    </div>
+
                     {friendRequests.length === 0 ? (
-                      <p className="text-center text-[var(--text-secondary)] py-8">No pending requests</p>
+                      <p className="text-center text-[var(--text-secondary)] text-xs py-10">No pending friend requests</p>
                     ) : (
                       friendRequests.map((req) => (
-                        <div key={req.userId} className="flex items-center gap-3 p-3 bg-[var(--app-surface)] rounded-xl">
-                          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[var(--app-accent)] to-[var(--app-accent-hover)] flex items-center justify-center text-white font-bold">
-                            {req.username[0].toUpperCase()}
+                        <div key={req.userId} className="flex items-center justify-between p-3.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] shadow-xs">
+                          <div className="flex items-center gap-3">
+                            <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[var(--app-accent)] to-[var(--app-accent-hover)] flex items-center justify-center text-white font-bold text-sm">
+                              {req.username[0]?.toUpperCase()}
+                            </div>
+                            <div>
+                              <p className="font-bold text-sm text-[var(--text-primary)]">@{req.username}</p>
+                              <p className="text-xs text-[var(--text-secondary)]">Incoming Friend Request</p>
+                            </div>
                           </div>
-                          <div className="flex-1">
-                            <p className="font-semibold text-sm text-[var(--text-primary)]">{req.username}</p>
-                            <p className="text-xs text-[var(--text-secondary)]">wants to be friends</p>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleAcceptFriendRequest(req.userId)}
+                              className="px-3 py-1.5 bg-[#23a55a] hover:bg-[#1f9350] text-white rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 shadow-xs"
+                            >
+                              <UserCheck size={14} /> Accept
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {/* Blocked Users Tab */}
+                {friendsTab === 'blocked' && (
+                  <div className="space-y-3">
+                    <div className="mb-2 px-1">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                        Blocked Users — {blockedUserProfiles.length}
+                      </span>
+                    </div>
+
+                    {blockedUserProfiles.length === 0 ? (
+                      <p className="text-center text-[var(--text-secondary)] text-xs py-10">You haven't blocked anyone.</p>
+                    ) : (
+                      blockedUserProfiles.map(blockedUser => (
+                        <div key={blockedUser.userId} className="flex items-center justify-between p-3.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] shadow-xs">
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
+                            <div className="w-10 h-10 shrink-0 rounded-full bg-[var(--app-accent)]/15 text-[var(--app-accent)] flex items-center justify-center font-bold text-sm overflow-hidden">
+                              {blockedUser.avatar ? <img src={blockedUser.avatar} alt="" className="w-full h-full object-cover" /> : blockedUser.username[0]?.toUpperCase()}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-bold text-[var(--text-primary)] truncate">{blockedUser.displayName || blockedUser.username}</p>
+                              <p className="text-xs text-[var(--text-secondary)] truncate">@{blockedUser.username}</p>
+                            </div>
                           </div>
                           <button
-                            onClick={() => handleAcceptFriendRequest(req.userId)}
-                            className="p-2 bg-green-500 hover:bg-green-600 text-white rounded-lg transition-colors"
+                            type="button"
+                            onClick={() => void handleUnblockUser(blockedUser.userId)}
+                            className="rounded-lg border border-[var(--app-border)] hover:bg-[var(--app-surface-hover)] px-3 py-1.5 text-xs font-bold text-[var(--app-accent)] transition-colors"
                           >
-                            <UserCheck className="w-4 h-4" />
+                            Unblock
                           </button>
                         </div>
                       ))
                     )}
-                  </>
-                )}
-
-                {friendsTab === 'blocked' && (
-                  <>
-                    {blockedUserProfiles.length === 0 ? (
-                      <p className="text-center text-[var(--text-secondary)] py-8 col-span-full">You haven’t blocked anyone.</p>
-                    ) : blockedUserProfiles.map(blockedUser => (
-                      <div key={blockedUser.userId} className="flex items-center gap-3 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] p-4">
-                        <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--app-accent)]/15 font-bold text-[var(--app-accent)]">
-                          {blockedUser.avatar ? <img src={blockedUser.avatar} alt="" className="h-full w-full object-cover" /> : blockedUser.username[0]?.toUpperCase()}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-semibold text-[var(--text-primary)]">{blockedUser.displayName || blockedUser.username}</p>
-                          <p className="truncate text-xs text-[var(--text-secondary)]">@{blockedUser.username}</p>
-                        </div>
-                        <button type="button" onClick={() => void handleUnblockUser(blockedUser.userId)} className="rounded-lg border border-[var(--app-border)] px-3 py-2 text-xs font-semibold text-[var(--app-accent)] hover:bg-[var(--app-surface-hover)]">Unblock</button>
-                      </div>
-                    ))}
-                  </>
+                  </div>
                 )}
               </div>
+            </div>
+
+            {/* Right: Active Now Panel matching Screenshot 1 */}
+            <div className="hidden lg:flex shrink-0 h-full">
+              <ActiveNowPanel
+                activeUsers={activityUsers}
+                onlineFriends={onlineUsers}
+                currentUser={user}
+                currentUserId={user?.userId}
+                onViewProfile={(profile) => setSelectedProfile(profile)}
+                onOpenSetNote={() => setSelectedProfile(user)}
+                onReplyToNote={(targetUser, note, replyText) => {
+                  setActiveContext({ type: 'dms', id: targetUser.userId, name: targetUser.displayName || targetUser.username });
+                  setMainView('chat');
+                  setTimeout(() => {
+                    window.dispatchEvent(new CustomEvent('space:reply-to-note', {
+                      detail: { targetUser, note, replyText }
+                    }));
+                  }, 150);
+                }}
+                onMessageUser={(id, name) => {
+                  setActiveContext({ type: 'dms', id, name });
+                  setMainView('chat');
+                }}
+              />
             </div>
           </div>
         ) : activeContext.type === 'request' && activeContext.id ? (() => {
@@ -1523,10 +2146,218 @@ export default function Dashboard() {
               </div>
             </div>
           )
-        })() : (
+        })() : mainView === 'discover' ? (
+          <div className="flex-1 flex flex-col bg-[var(--app-bg)] overflow-hidden">
+            {/* Discover Header matching Screenshot 2 */}
+            <div className="h-12 px-4 flex items-center justify-between border-b border-[var(--app-border)] bg-[var(--app-surface)] shrink-0 gap-3">
+              {/* Left: Compass icon + Category tabs */}
+              <div className="flex items-center gap-3 overflow-x-auto custom-scrollbar">
+                <div className="flex items-center gap-2 font-bold text-sm text-[var(--text-primary)] shrink-0 pr-2 border-r border-[var(--app-border)]">
+                  <Compass className="w-5 h-5 text-[var(--app-accent)]" />
+                  <span>Discover</span>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  {[
+                    { id: '', label: 'Home' },
+                    { id: 'Gaming', label: 'Gaming' },
+                    { id: 'Music', label: 'Music' },
+                    { id: 'Entertainment', label: 'Entertainment' },
+                    { id: 'Science', label: 'Science & Tech' },
+                    { id: 'Education', label: 'Education' },
+                    { id: 'Other', label: 'Student Hubs' },
+                  ].map((tab) => (
+                    <button
+                      key={tab.label}
+                      onClick={() => {
+                        setPublicSpaceCategory(tab.id);
+                        void loadPublicSpaces(publicSpaceQuery, tab.id);
+                      }}
+                      className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                        publicSpaceCategory === tab.id
+                          ? 'bg-[var(--app-surface-hover)] text-[var(--text-primary)] font-bold'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)]/50'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Right: Search + Close */}
+              <div className="flex items-center gap-2 shrink-0">
+                <form 
+                  onSubmit={event => {
+                    event.preventDefault();
+                    void loadPublicSpaces(publicSpaceQuery, publicSpaceCategory);
+                  }}
+                  className="relative flex items-center"
+                >
+                  <Search className="w-3.5 h-3.5 text-[var(--text-secondary)] absolute left-2.5 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={publicSpaceQuery}
+                    onChange={event => setPublicSpaceQuery(event.target.value)}
+                    placeholder="Search"
+                    className="w-36 sm:w-52 bg-[var(--bg-input,var(--app-surface))] border border-[var(--border-input,var(--app-border))] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] rounded-lg text-xs py-1.5 pl-8 pr-7 focus:outline-none focus:border-[var(--app-accent)] transition-all"
+                  />
+                  {publicSpaceQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPublicSpaceQuery('');
+                        void loadPublicSpaces('', publicSpaceCategory);
+                      }}
+                      className="absolute right-2 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </form>
+
+                <button
+                  onClick={() => setMainView('chat')}
+                  className="p-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)] rounded-lg transition-colors"
+                  title="Back to Chat"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Discover Content */}
+            <div className="flex-1 overflow-y-auto p-6 md:p-8 custom-scrollbar">
+              {/* Hero Banner with Theme Adaptive Y2K styling */}
+              <div 
+                className="relative rounded-2xl overflow-hidden p-8 md:p-12 mb-6 border border-[var(--app-border)] select-none"
+                style={{
+                  background: 'linear-gradient(180deg, var(--app-surface) 0%, var(--app-panel) 100%)',
+                  boxShadow: 'inset 0 1px 1px rgba(255, 255, 255, 0.2), 0 4px 16px rgba(0, 0, 0, 0.15)'
+                }}
+              >
+                <div className="relative z-10 max-w-2xl">
+                  <h1 className="text-2xl sm:text-3xl md:text-4xl font-black text-[var(--text-primary)] tracking-wide uppercase drop-shadow-xs">
+                    FIND YOUR COMMUNITY ON SPACE
+                  </h1>
+                  <p className="text-[var(--text-secondary)] text-xs sm:text-sm font-medium mt-2">
+                    From gaming, to music, to learning, there's a place for you.
+                  </p>
+                </div>
+              </div>
+
+              {/* Results Header */}
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-base font-bold text-[var(--text-primary)]">
+                  Featured Spaces
+                </h3>
+                <div className="flex items-center gap-3">
+                  <span className="text-xs text-[var(--text-secondary)]">
+                    {publicSpaces.length} {publicSpaces.length === 1 ? 'community' : 'communities'}
+                  </span>
+                  <button
+                    onClick={() => void loadPublicSpaces(publicSpaceQuery, publicSpaceCategory)}
+                    className="text-xs text-[var(--app-accent)] hover:underline font-semibold flex items-center gap-1"
+                  >
+                    <RefreshCw size={12} className={isLoadingPublicSpaces ? 'animate-spin' : ''} /> Refresh
+                  </button>
+                </div>
+              </div>
+
+              {/* 4-Column Responsive Grid matching Screenshot 2 */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                {publicSpaces.map(item => (
+                  <article
+                    key={item.id}
+                    onClick={() => void previewPublicSpace(item.id)}
+                    className="group rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] hover:bg-[var(--app-surface-hover)] hover:border-[var(--app-accent)]/50 transition-all cursor-pointer shadow-xs hover:shadow-lg overflow-hidden flex flex-col"
+                    style={{
+                      boxShadow: '0 2px 8px rgba(0,0,0,0.06), inset 0 1px 1px rgba(255, 255, 255, 0.18)'
+                    }}
+                  >
+                    {/* Banner 16:9 */}
+                    <div 
+                      className="h-32 w-full bg-gradient-to-br from-[var(--app-panel)] to-[var(--app-surface-hover)] relative overflow-hidden shrink-0"
+                      style={item.banner ? { backgroundImage: `url("${item.banner}")`, backgroundPosition: 'center', backgroundSize: 'cover' } : undefined}
+                    >
+                      {item.category && (
+                        <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-sm text-[10px] font-bold text-white border border-white/20">
+                          {item.category}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Content */}
+                    <div className="p-3.5 pt-0 flex-1 flex flex-col">
+                      {/* Overlapping Icon */}
+                      <div className="-mt-6 mb-2.5 flex items-end justify-between">
+                        <div className="w-12 h-12 rounded-2xl border-4 border-[var(--app-surface)] bg-[var(--app-panel)] shadow-md overflow-hidden flex items-center justify-center shrink-0 z-10 group-hover:scale-105 transition-transform">
+                          {item.icon ? (
+                            <img src={item.icon} alt="" className="w-full h-full object-cover" />
+                          ) : (
+                            <div className="w-full h-full bg-gradient-to-br from-[var(--app-accent)] to-[var(--app-accent-hover)] font-black text-white text-base flex items-center justify-center">
+                              {item.name.slice(0, 1).toUpperCase()}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Title with Verified Check Badge */}
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 fill-emerald-400/20 shrink-0" />
+                        <h4 className="text-sm font-bold text-[var(--text-primary)] truncate group-hover:text-[var(--app-accent)] transition-colors">
+                          {item.name}
+                        </h4>
+                      </div>
+
+                      {/* Description */}
+                      <p className="mt-1 text-xs text-[var(--text-secondary)] line-clamp-2 min-h-[32px] leading-snug">
+                        {item.description || 'A public community on Space.'}
+                      </p>
+
+                      {/* Presence Stats */}
+                      <div className="mt-auto pt-3 flex items-center gap-3 text-[11px] text-[var(--text-secondary)] font-medium border-t border-[var(--app-border)]/40">
+                        <span className="flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block shrink-0" />
+                          <span>{item.memberCount > 1 ? Math.max(1, Math.ceil(item.memberCount * 0.25)).toLocaleString() : '1'} Online</span>
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-zinc-400 inline-block shrink-0" />
+                          <span>{item.memberCount.toLocaleString()} Members</span>
+                        </span>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+
+              {publicSpaces.length === 0 && !isLoadingPublicSpaces && (
+                <div className="py-16 text-center">
+                  <Compass className="w-12 h-12 text-[var(--text-secondary)] mx-auto mb-3 opacity-40" />
+                  <h4 className="text-base font-bold text-[var(--text-primary)]">No public Spaces found</h4>
+                  <p className="text-xs text-[var(--text-secondary)] mt-1 max-w-sm mx-auto">
+                    Try searching for something else or browse another category.
+                  </p>
+                  <button
+                    onClick={() => {
+                      setPublicSpaceQuery('');
+                      setPublicSpaceCategory('');
+                      void loadPublicSpaces('', '');
+                    }}
+                    className="mt-4 px-4 py-2 rounded-xl bg-[var(--app-accent)] text-white text-xs font-bold shadow-md"
+                  >
+                    Show All Spaces
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
           <ErrorBoundary>
+            <Suspense fallback={<div className="flex flex-1 items-center justify-center"><div className="h-8 w-8 animate-spin rounded-full border-2 border-[var(--app-accent)] border-t-transparent" /></div>}>
             {activeContext.type === 'server' && activeContext.id && user ? (
               <SpaceView
+                key={`space-${activeContext.id}-${activeContext.channelId || ''}`}
                 spaceId={activeContext.id}
                 initialChannelId={activeContext.channelId}
                 initialMessageId={messageJump?.messageId}
@@ -1543,6 +2374,7 @@ export default function Dashboard() {
               />
             ) : (
               <ChatWindow
+                key={`chat-${activeContext.type}-${activeContext.id || 'saved'}`}
                 activeContext={activeContext}
                 setActiveContext={(ctx) => { setActiveContext(ctx); setMainView('chat'); }}
                 user={user}
@@ -1554,8 +2386,10 @@ export default function Dashboard() {
                 isMobile={isMobile}
                 acceptedUsers={acceptedUsers}
                 spaces={spaces.map(space => ({ id: String(space._id || space.id), name: space.name }))}
+                initialMessageId={messageJump?.messageId}
               />
             )}
+            </Suspense>
           </ErrorBoundary>
         )}
       </div>
@@ -1597,103 +2431,72 @@ export default function Dashboard() {
               <label className="block text-sm font-medium text-[var(--text-primary)]">Join with an invite<input value={spaceInviteCode} onChange={event => setSpaceInviteCode(event.target.value)} placeholder="Paste an invite link or code" className="mt-2 w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2.5 text-sm" /></label>
               <button disabled={!spaceInviteCode.trim() || isCreatingSpace} className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-4 py-2.5 text-sm font-semibold text-[var(--text-primary)] disabled:opacity-50">Join Space</button>
             </form>
-            <section className="mt-5 border-t border-[var(--app-border)] pt-4">
-              <div className="mb-3">
-                <h3 className="text-sm font-bold text-[var(--text-primary)]">Explore public Spaces</h3>
-                <p className="mt-1 text-xs text-[var(--text-secondary)]">Search communities, preview their public channels, then join if it feels right.</p>
-              </div>
-              <form onSubmit={event => { event.preventDefault(); void loadPublicSpaces(publicSpaceQuery, publicSpaceCategory) }} className="mb-3 grid gap-2 sm:grid-cols-[1fr_auto]">
-                <input value={publicSpaceQuery} onChange={event => setPublicSpaceQuery(event.target.value)} maxLength={100} placeholder="Search names, descriptions, or tags" className="min-w-0 rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-[var(--text-primary)]" />
-                <div className="flex gap-2">
-                  <select value={publicSpaceCategory} onChange={event => setPublicSpaceCategory(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-2 text-xs text-[var(--text-primary)]">
-                    <option value="">All categories</option>
-                    {SPACE_DISCOVERY_CATEGORIES.map(category => <option key={category}>{category}</option>)}
-                  </select>
-                  <button type="submit" disabled={isLoadingPublicSpaces} className="rounded-lg border border-[var(--app-border)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] disabled:opacity-50">{isLoadingPublicSpaces ? 'Searching…' : showPublicSpaceExplorer ? 'Search' : 'Browse'}</button>
-                </div>
-              </form>
-              {showPublicSpaceExplorer && <div className="grid gap-3 sm:grid-cols-2">
-                {publicSpaces.map(item => <article key={item.id} className="overflow-hidden rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)]">
-                  <div className="h-16 bg-gradient-to-r from-[var(--app-accent)]/40 to-[var(--app-accent-secondary)]/30" style={item.banner ? { backgroundImage: `linear-gradient(90deg, rgba(0,0,0,.2), rgba(0,0,0,.05)), url("${item.banner}")`, backgroundPosition: 'center', backgroundSize: 'cover' } : undefined} />
-                  <div className="flex items-start gap-3 p-3">
-                    <span className="-mt-7 flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border-2 border-[var(--app-surface)] bg-[var(--app-accent)] font-bold text-white">{item.icon ? <img src={item.icon} alt="" className="h-full w-full object-cover" /> : item.name.slice(0, 1).toUpperCase()}</span>
-                    <div className="min-w-0 flex-1"><h4 className="truncate text-sm font-bold text-[var(--text-primary)]">{item.name}</h4><p className="mt-1 line-clamp-2 min-h-8 text-xs text-[var(--text-secondary)]">{item.description || 'A public Space community.'}</p><p className="mt-2 text-[10px] text-[var(--text-secondary)]">{item.category} · {item.memberCount} members · {item.channelCount} channels</p>{item.tags.length > 0 && <div className="mt-2 flex flex-wrap gap-1">{item.tags.map(tag => <span key={tag} className="rounded-full bg-[var(--app-accent)]/10 px-2 py-0.5 text-[9px] text-[var(--app-accent)]">{tag}</span>)}</div>}
-                      <div className="mt-3 flex gap-2"><button type="button" onClick={() => void previewPublicSpace(item.id)} disabled={isLoadingSpacePreview} className="rounded-lg border border-[var(--app-border)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] disabled:opacity-50">{isLoadingSpacePreview ? 'Loading…' : 'Preview'}</button><button type="button" onClick={() => void joinPublicSpace(item.id)} disabled={isCreatingSpace} className="rounded-lg bg-[var(--app-accent)] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">{isCreatingSpace ? 'Joining…' : 'Join'}</button></div>
-                    </div>
-                  </div>
-                </article>)}
-                {publicSpaces.length === 0 && <p className="py-6 text-center text-sm text-[var(--text-secondary)] sm:col-span-2">No public Spaces match those filters yet.</p>}
-              </div>}
-            </section>
-            {previewSpace && <div className="fixed inset-0 z-[140] flex items-center justify-center bg-black/75 p-4" onClick={() => setPreviewSpace(null)}>
-              <section role="dialog" aria-modal="true" aria-label={`Preview ${previewSpace.name}`} onClick={event => event.stopPropagation()} className="max-h-[85vh] w-full max-w-xl overflow-hidden rounded-2xl border border-[var(--app-border)] bg-[var(--app-panel)] shadow-2xl">
-                <div className="h-28 bg-gradient-to-r from-[var(--app-accent)]/50 to-[var(--app-accent-secondary)]/40" style={previewSpace.banner ? { backgroundImage: `linear-gradient(90deg, rgba(0,0,0,.3), rgba(0,0,0,.1)), url("${previewSpace.banner}")`, backgroundPosition: 'center', backgroundSize: 'cover' } : undefined} />
-                <div className="max-h-[calc(85vh-7rem)] overflow-y-auto p-5">
-                  <div className="-mt-12 flex items-end justify-between gap-3">
-                    <span className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-2xl border-4 border-[var(--app-panel)] bg-[var(--app-accent)] text-xl font-black text-white">{previewSpace.icon ? <img src={previewSpace.icon} alt="" className="h-full w-full object-cover" /> : previewSpace.name.slice(0, 1).toUpperCase()}</span>
-                    <button type="button" onClick={() => setPreviewSpace(null)} aria-label="Close preview" className="mb-1 rounded-lg border border-[var(--app-border)] p-2 text-[var(--text-secondary)]"><X size={16} /></button>
-                  </div>
-                  <h3 className="mt-3 text-lg font-bold text-[var(--text-primary)]">{previewSpace.name}</h3>
-                  <p className="mt-1 text-xs text-[var(--text-secondary)]">{previewSpace.category} · {previewSpace.memberCount} members</p>
-                  <p className="mt-3 whitespace-pre-wrap text-sm text-[var(--text-primary)]">{previewSpace.description || 'A public Space community.'}</p>
-                  <h4 className="mt-5 text-xs font-bold uppercase tracking-wide text-[var(--text-secondary)]">Public channels</h4>
-                  <div className="mt-2 space-y-2">
-                    {previewSpace.channels.map(channel => <div key={channel.id} className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3">
-                      <p className="text-sm font-semibold text-[var(--text-primary)]">{channel.type === 'voice' ? '◖' : '#'} {channel.name}</p>
-                      {channel.topic && <p className="mt-1 text-xs text-[var(--text-secondary)]">{channel.topic}</p>}
-                    </div>)}
-                    {previewSpace.channels.length === 0 && <p className="rounded-xl bg-[var(--app-surface)] p-3 text-xs text-[var(--text-secondary)]">This Space has no channels open to public preview.</p>}
-                  </div>
-                  <button type="button" onClick={() => void joinPublicSpace(previewSpace.id)} disabled={isCreatingSpace} className="mt-5 w-full rounded-lg bg-[var(--app-accent)] px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">{isCreatingSpace ? 'Joining…' : 'Join Space'}</button>
-                </div>
-              </section>
-            </div>}
             {spaceEntryError && <p role="alert" className="mt-4 text-sm text-red-300">{spaceEntryError}</p>}
             </div>
           </section>
         </div>
       )}
 
-      <GroupChatCreationModal
-        isOpen={showGroupCreation}
-        friends={friends}
-        onClose={() => setShowGroupCreation(false)}
-        onCreate={createGroup}
-      />
-
-      {/* Right-Hand Context Panel (Member List) */}
-      {!isMobile && mainView === 'chat' && activeContext.type === 'dms' && !activeContext.id && (
-        <div className="w-[240px] bg-[var(--app-panel)] border-l border-[var(--app-border)] flex flex-col shrink-0">
-          <div className="h-12 px-4 flex items-center border-b border-[var(--app-border)] bg-[var(--app-surface)] shrink-0">
-            <h3 className="font-bold text-[var(--text-primary)]">Online Friends</h3>
-          </div>
-          <div className="flex-1 overflow-y-auto p-2">
-            {onlineUsers.map((onlineUser) => {
-              const friend = friends.find(f => f.userId === onlineUser.userId);
-              if (!friend) return null;
-              return (
-                <button
-                  key={onlineUser.userId}
-                  onClick={() => { setActiveContext({ type: 'dms', id: onlineUser.userId }); }}
-                  className="w-full flex items-center gap-3 px-2 py-1.5 rounded hover:bg-[var(--app-surface-hover)] transition-colors text-left mb-0.5"
-                >
-                  <div className="relative shrink-0">
-                    <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[var(--app-accent)] to-[var(--app-accent-hover)] flex items-center justify-center font-bold text-white text-sm overflow-hidden">
-                      {friend.avatar ? <img src={friend.avatar} alt="" className="w-full h-full object-cover" /> : friend.username[0].toUpperCase()}
-                    </div>
-                    <div className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--app-panel)] bg-green-500" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="font-medium text-sm truncate text-[var(--text-primary)]">{getDisplayName(friend)}</p>
-                  </div>
-                </button>
-              );
-            })}
-            {onlineUsers.length === 0 && (
-              <p className="text-center text-[var(--text-secondary)] text-sm py-4">No friends online</p>
-            )}
-          </div>
+      {/* Global Public Space Preview Modal */}
+      {previewSpace && (
+        <div className="fixed inset-0 z-[140] flex items-center justify-center bg-black/75 p-4" onClick={() => setPreviewSpace(null)}>
+          <section role="dialog" aria-modal="true" aria-label={`Preview ${previewSpace.name}`} onClick={event => event.stopPropagation()} className="max-h-[85vh] w-full max-w-xl overflow-hidden rounded-2xl border border-[var(--app-border)] bg-[var(--app-panel)] shadow-2xl">
+            <div className="h-28 bg-gradient-to-r from-[var(--app-accent)]/50 to-[var(--app-accent-secondary)]/40" style={previewSpace.banner ? { backgroundImage: `linear-gradient(90deg, rgba(0,0,0,.3), rgba(0,0,0,.1)), url("${previewSpace.banner}")`, backgroundPosition: 'center', backgroundSize: 'cover' } : undefined} />
+            <div className="max-h-[calc(85vh-7rem)] overflow-y-auto p-5">
+              <div className="-mt-12 flex items-end justify-between gap-3">
+                <span className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-2xl border-4 border-[var(--app-panel)] bg-[var(--app-accent)] text-xl font-black text-white">{previewSpace.icon ? <img src={previewSpace.icon} alt="" className="h-full w-full object-cover" /> : previewSpace.name.slice(0, 1).toUpperCase()}</span>
+                <button type="button" onClick={() => setPreviewSpace(null)} aria-label="Close preview" className="mb-1 rounded-lg border border-[var(--app-border)] p-2 text-[var(--text-secondary)]"><X size={16} /></button>
+              </div>
+              <h3 className="mt-3 text-lg font-bold text-[var(--text-primary)]">{previewSpace.name}</h3>
+              <p className="mt-1 text-xs text-[var(--text-secondary)]">{previewSpace.category} · {previewSpace.memberCount} members</p>
+              <p className="mt-3 whitespace-pre-wrap text-sm text-[var(--text-primary)]">{previewSpace.description || 'A public Space community.'}</p>
+              <h4 className="mt-5 text-xs font-bold uppercase tracking-wide text-[var(--text-secondary)]">Public channels</h4>
+              <div className="mt-2 space-y-2">
+                {previewSpace.channels.map(channel => <div key={channel.id} className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3">
+                  <p className="text-sm font-semibold text-[var(--text-primary)]">{channel.type === 'voice' ? '◖' : '#'} {channel.name}</p>
+                  {channel.topic && <p className="mt-1 text-xs text-[var(--text-secondary)]">{channel.topic}</p>}
+                </div>)}
+                {previewSpace.channels.length === 0 && <p className="rounded-xl bg-[var(--app-surface)] p-3 text-xs text-[var(--text-secondary)]">This Space has no channels open to public preview.</p>}
+              </div>
+              <button type="button" onClick={() => void joinPublicSpace(previewSpace.id)} disabled={isCreatingSpace} className="mt-5 w-full rounded-lg bg-[var(--app-accent)] px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">{isCreatingSpace ? 'Joining…' : 'Join Space'}</button>
+            </div>
+          </section>
         </div>
+      )}
+
+      {showGroupCreation && (
+        <Suspense fallback={null}>
+          <GroupChatCreationModal
+            isOpen={showGroupCreation}
+            friends={friends}
+            onClose={() => setShowGroupCreation(false)}
+            onCreate={createGroup}
+          />
+        </Suspense>
+      )}
+
+      {/* Right-Hand Context Panel (Active Now in DMs) */}
+      {!isMobile && mainView === 'chat' && activeContext.type === 'dms' && !activeContext.id && (
+        <ActiveNowPanel
+          activeUsers={activityUsers}
+          onlineFriends={onlineUsers}
+          currentUser={user}
+          currentUserId={user?.userId}
+          onViewProfile={(profile) => setSelectedProfile(profile)}
+          onOpenSetNote={() => setSelectedProfile(user)}
+          onReplyToNote={(targetUser, note, replyText) => {
+            setActiveContext({ type: 'dms', id: targetUser.userId, name: targetUser.displayName || targetUser.username });
+            setMainView('chat');
+            setTimeout(() => {
+              window.dispatchEvent(new CustomEvent('space:reply-to-note', {
+                detail: { targetUser, note, replyText }
+              }));
+            }, 150);
+          }}
+          onMessageUser={(id, name) => {
+            setActiveContext({ type: 'dms', id, name });
+          }}
+        />
       )}
 
       {/* Mobile Overlay */}
@@ -1880,29 +2683,31 @@ export default function Dashboard() {
 
       {/* Settings Modal */}
       {isSettingsOpen && (
-        <SettingsModal
-          isOpen={isSettingsOpen}
-          onClose={() => setIsSettingsOpen(false)}
-          user={user}
-          token={localStorage.getItem('token') || ''}
-          onProfileUpdate={async (updatedUser) => {
-            try {
-              if (updatedUser) {
-                setUser(updatedUser);
+        <Suspense fallback={null}>
+          <SettingsModal
+            isOpen={isSettingsOpen}
+            onClose={() => setIsSettingsOpen(false)}
+            user={user}
+            token={localStorage.getItem('token') || ''}
+            onProfileUpdate={async (updatedUser) => {
+              try {
+                if (updatedUser) {
+                  setUser(updatedUser);
+                }
+                const response = await fetch(`${API_BASE}/api/auth/me`, {
+                  headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+                });
+                const data = await response.json();
+                if (data.ok && data.user) {
+                  setUser(data.user);
+                }
+                showToast('Profile updated successfully', 'success');
+              } catch (e) {
+                console.error('Failed to update profile:', e);
               }
-              const response = await fetch(`${API_BASE}/api/auth/me`, {
-                headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-              });
-              const data = await response.json();
-              if (data.ok && data.user) {
-                setUser(data.user);
-              }
-              showToast('Profile updated successfully', 'success');
-            } catch (e) {
-              console.error('Failed to update profile:', e);
-            }
-          }}
-        />
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Add Friends Modal */}
@@ -2022,115 +2827,107 @@ export default function Dashboard() {
 
       {/* Profile Card */}
       {selectedProfile && (
-        <UserProfileModal
-          selectedProfile={selectedProfile}
-          onClose={() => setSelectedProfile(null)}
-          onAddFriend={async (userId) => {
-            try {
-              const response = await fetch(`${API_BASE}/api/auth/friends/request`, {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Authorization: `Bearer ${localStorage.getItem('token')}`
-                },
-                body: JSON.stringify({ userId: userId })
-              });
-              const data = await response.json();
-              if (data.ok) {
-                showToast('Friend request sent!', 'success');
-                setFriendRequests(prev => [...prev, { userId: selectedProfile.userId, username: selectedProfile.username }]);
-              } else {
-                showToast(data.message || 'Failed to send friend request', 'error');
+        <Suspense fallback={null}>
+          <UserProfileModal
+            selectedProfile={selectedProfile}
+            onClose={() => setSelectedProfile(null)}
+            onAddFriend={async (userId) => {
+              try {
+                const response = await fetch(`${API_BASE}/api/auth/friends/request`, {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${localStorage.getItem('token')}`
+                  },
+                  body: JSON.stringify({ userId: userId })
+                });
+                const data = await response.json();
+                if (data.ok) {
+                  showToast('Friend request sent!', 'success');
+                  setFriendRequests(prev => [...prev, { userId: selectedProfile.userId, username: selectedProfile.username }]);
+                } else {
+                  showToast(data.message || 'Failed to send friend request', 'error');
+                }
+              } catch (e) {
+                console.error('Failed to send friend request:', e);
+                showToast('Failed to send friend request', 'error');
               }
-            } catch (e) {
-              console.error('Failed to send friend request:', e);
-              showToast('Failed to send friend request', 'error');
-            }
-          }}
-          onRemoveFriend={async (userId) => {
-            try {
-              await fetch(`${API_BASE}/api/auth/friends/remove`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` },
-                body: JSON.stringify({ friendUserId: userId })
-              });
-              loadFriends();
-              setSelectedProfile(null);
-              showToast('Friend removed', 'success');
-            } catch (e) {
-              showToast('Failed to remove friend', 'error');
-            }
-          }}
-          onBlock={async (userId) => {
-            try {
-              const response = await fetch(`${API_BASE}/api/auth/friends/block`, { 
-                method: 'POST', 
-                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` }, 
-                body: JSON.stringify({ targetUserId: userId }) 
-              });
-              const data = await response.json();
-              if (!response.ok || !data.ok) throw new Error(data.message || 'Failed to block user');
-              setBlockedUsers(prev => prev.includes(userId) ? prev : [...prev, userId]);
-              void fetch(`${API_BASE}/api/auth/friends/blocked`, {
-                headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` }
-              })
-                .then(response => response.json())
-                .then(blockedData => {
-                  if (blockedData.ok) {
-                    setBlockedUserProfiles(blockedData.users || []);
-                    setBlockedUsers((blockedData.users || []).map((blockedUser: User) => blockedUser.userId));
-                  }
+            }}
+            onRemoveFriend={async (userId) => {
+              try {
+                await fetch(`${API_BASE}/api/auth/friends/remove`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` },
+                  body: JSON.stringify({ friendUserId: userId })
+                });
+                loadFriends();
+                setSelectedProfile(null);
+                showToast('Friend removed', 'success');
+              } catch (e) {
+                showToast('Failed to remove friend', 'error');
+              }
+            }}
+            onBlock={async (userId) => {
+              try {
+                const response = await fetch(`${API_BASE}/api/auth/friends/block`, { 
+                  method: 'POST', 
+                  headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` }, 
+                  body: JSON.stringify({ targetUserId: userId }) 
+                });
+                const data = await response.json();
+                if (!response.ok || !data.ok) throw new Error(data.message || 'Failed to block user');
+                setBlockedUsers(prev => prev.includes(userId) ? prev : [...prev, userId]);
+                void fetch(`${API_BASE}/api/auth/friends/blocked`, {
+                  headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` }
                 })
-                .catch(error => console.error('Failed to refresh blocked users:', error));
-              loadFriends();
-              loadConversations();
+                  .then(response => response.json())
+                  .then(blockedData => {
+                    if (blockedData.ok) {
+                      setBlockedUserProfiles(blockedData.users || []);
+                      setBlockedUsers((blockedData.users || []).map((blockedUser: User) => blockedUser.userId));
+                    }
+                  })
+                  .catch(error => console.error('Failed to refresh blocked users:', error));
+                loadFriends();
+                loadConversations();
+                setSelectedProfile(null);
+                setActiveContext({ type: 'dms', id: userId });
+                setMainView('chat');
+                showToast('User blocked', 'success');
+              } catch (error) {
+                showToast(error instanceof Error ? error.message : 'Failed to block user', 'error');
+              }
+            }}
+            onReport={async (userId) => {
+              try {
+                await fetch(`${API_BASE}/api/auth/friends/report`, { 
+                  method: 'POST', 
+                  headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` }, 
+                  body: JSON.stringify({ targetUserId: userId }) 
+                });
+                setSelectedProfile(null);
+                showToast('User reported', 'success');
+              } catch (e) {
+                showToast('Failed to report user', 'error');
+              }
+            }}
+            onOpenSavedMessages={() => {
+              if (user) setActiveContext({ type: 'dms', id: user.userId, name: 'Saved Messages' });
               setSelectedProfile(null);
+            }}
+            isFriend={friends.some(f => f.userId === selectedProfile.userId)}
+            onMessageUser={(userId) => {
               setActiveContext({ type: 'dms', id: userId });
-              setMainView('chat');
-              showToast('User blocked', 'success');
-            } catch (error) {
-              showToast(error instanceof Error ? error.message : 'Failed to block user', 'error');
-            }
-          }}
-          onReport={async (userId) => {
-            try {
-              await fetch(`${API_BASE}/api/auth/friends/report`, { 
-                method: 'POST', 
-                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` }, 
-                body: JSON.stringify({ targetUserId: userId }) 
-              });
               setSelectedProfile(null);
-              showToast('User reported', 'success');
-            } catch (e) {
-              showToast('Failed to report user', 'error');
-            }
-          }}
-          onOpenSavedMessages={() => {
-            if (user) setActiveContext({ type: 'dms', id: user.userId, name: 'Saved Messages' });
-            setSelectedProfile(null);
-          }}
-          isFriend={friends.some(f => f.userId === selectedProfile.userId)}
-          onMessageUser={(userId) => {
-            setActiveContext({ type: 'dms', id: userId });
-            setSelectedProfile(null);
-          }}
-          onSendOneTimeMessage={(userId, username) => {
-            handleSendOneTimeMessage(userId, username);
-          }}
-          canSendOneTimeMessage={!checkCooldownForUser(selectedProfile.userId).isOnCooldown}
-          allowOneTimeMessages={selectedProfile.allowOneTimeMessages !== false && selectedProfile.allowOneTimeMessages !== undefined ? selectedProfile.allowOneTimeMessages : true}
-          cooldownInfo={checkCooldownForUser(selectedProfile.userId)}
-        />
-      )}
-
-            {/* Status Note Modal */}
-      {showNoteModal && (
-        <NoteModal
-          isOpen={showNoteModal}
-          onClose={() => setShowNoteModal(false)}
-          onSave={handleSaveNote}
-          existingNote={(user as any)?.note || (user?.customActivity ? { text: user.customActivity, duration: '1day' } : undefined)}
-        />
+            }}
+            onSendOneTimeMessage={(userId, username) => {
+              handleSendOneTimeMessage(userId, username);
+            }}
+            canSendOneTimeMessage={!checkCooldownForUser(selectedProfile.userId).isOnCooldown}
+            allowOneTimeMessages={selectedProfile.allowOneTimeMessages !== false && selectedProfile.allowOneTimeMessages !== undefined ? selectedProfile.allowOneTimeMessages : true}
+            cooldownInfo={checkCooldownForUser(selectedProfile.userId)}
+          />
+        </Suspense>
       )}
 
       {/* One-Time Message Modal */}
@@ -2180,6 +2977,90 @@ export default function Dashboard() {
         </div>
       )}
 
+      {folderEditor && (
+        <div className="fixed inset-0 z-[150] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={() => setFolderEditor(null)}>
+          <div className="folder-pop w-full max-w-sm overflow-hidden rounded-2xl border border-[var(--app-border)] bg-[var(--app-panel)] shadow-2xl" onClick={event => event.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-[var(--app-border)] px-5 py-3">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--text-primary)]">{folderEditor.id ? 'Customize folder' : 'New Space folder'}</h3>
+                <p className="text-[11px] text-[var(--text-secondary)]">Name it, give it a color, drop Spaces inside.</p>
+              </div>
+              <button type="button" onClick={() => setFolderEditor(null)} aria-label="Close folder editor" className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--app-surface-hover)] hover:text-[var(--text-primary)]"><X className="h-4 w-4" /></button>
+            </div>
+            <div className="space-y-4 p-5">
+              <label className="block space-y-1.5">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-[var(--text-secondary)]">Folder name</span>
+                <input
+                  autoFocus
+                  value={folderEditor.name}
+                  maxLength={32}
+                  onChange={event => setFolderEditor(current => current ? { ...current, name: event.target.value } : current)}
+                  onKeyDown={event => { if (event.key === 'Enter') saveFolderEditor() }}
+                  placeholder="e.g. Gaming, Friends, Creative"
+                  className="w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--app-accent)]"
+                />
+              </label>
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-[var(--text-secondary)]">Folder color</span>
+                <div className="flex flex-wrap gap-2">
+                  {FOLDER_COLORS.map(color => (
+                    <button
+                      key={color}
+                      type="button"
+                      onClick={() => setFolderEditor(current => current ? { ...current, color } : current)}
+                      aria-label={`Use color ${color}`}
+                      className={`flex h-8 w-8 items-center justify-center rounded-full transition-transform hover:scale-110 ${folderEditor.color === color ? 'ring-2 ring-white/70 ring-offset-2 ring-offset-[var(--app-panel)]' : ''}`}
+                      style={{ background: color }}
+                    >
+                      {folderEditor.color === color && <CheckCircle2 className="h-4 w-4 text-white" />}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <p className="rounded-lg bg-[var(--app-surface)] px-3 py-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                {folderEditor.spaceId ? 'The Space you dropped will be added to this folder. You can drag more in anytime.' : 'After creating, drag any Space from the rail onto the folder. Unlimited folders, always free.'}
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-[var(--app-border)] px-5 py-3">
+              <button type="button" onClick={() => setFolderEditor(null)} className="rounded-lg px-3 py-2 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--app-surface-hover)]">Cancel</button>
+              <button type="button" onClick={saveFolderEditor} disabled={!folderEditor.name.trim()} className="rounded-lg bg-[var(--app-accent)] px-4 py-2 text-xs font-bold text-white transition-opacity disabled:opacity-40">{folderEditor.id ? 'Save folder' : 'Create folder'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showStarredMessages && (
+        <Suspense fallback={null}>
+          <PinnedPanel
+            open={showStarredMessages}
+            onClose={() => setShowStarredMessages(false)}
+            title="Starred Messages"
+            subtitle="Saved Messages folder"
+            mode="star"
+            items={starredMessages.map(item => ({
+              id: item.id,
+              messageId: item.messageId,
+              preview: item.preview,
+              senderName: item.senderName,
+              timestamp: item.createdAt,
+              roomLabel: item.roomLabel,
+              canRemove: true
+            }))}
+            emptyTitle="Your starred folder is empty"
+            emptyText="Star any message from a DM, group chat, or Space and it will land here with a jump link."
+            onJump={item => {
+              const saved = starredMessages.find(entry => entry.messageId === item.messageId);
+              if (saved) openSavedMessage(saved);
+            }}
+            onRemove={item => {
+              void removeSavedMessage(item.messageId, 'star').then(() => {
+                setStarredMessages(previous => previous.filter(entry => entry.messageId !== item.messageId));
+              }).catch(error => console.error('Could not remove star', error));
+            }}
+          />
+        </Suspense>
+      )}
+
       {/* Toast Notification */}
       {toast && (
         <div 
@@ -2198,6 +3079,82 @@ export default function Dashboard() {
         </div>
       )}
     </div>
+
+      {/* Discord-Mobile style Bottom Navigation Dock */}
+      {isMobile && !activeContext.id && !showSpaceEntry && !isSettingsOpen && !selectedProfile && (
+        <nav
+          aria-label="Mobile navigation"
+          className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-[var(--app-border)] bg-[var(--app-panel)]/95 px-2 pt-1.5 backdrop-blur-xl mobile-safe-bottom"
+        >
+          <button
+            type="button"
+            onClick={() => { setMainView('chat'); setActiveContext({ type: 'dms' }); setSidebarOpen(false); }}
+            className={`relative flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[11px] font-bold ${
+              mainView === 'chat' ? 'text-[var(--app-accent)]' : 'text-[var(--text-secondary)]'
+            }`}
+          >
+            <MessageCircle className="h-5 w-5" />
+            <span>Chats</span>
+            {totalUnreadDMs > 0 && (
+              <span className="absolute top-1 right-1/4 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[9px] font-extrabold text-white">
+                {totalUnreadDMs > 99 ? '99+' : totalUnreadDMs}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => { setMainView('friends'); setSidebarOpen(false); }}
+            className={`relative flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[11px] font-bold ${
+              mainView === 'friends' ? 'text-[var(--app-accent)]' : 'text-[var(--text-secondary)]'
+            }`}
+          >
+            <Users className="h-5 w-5" />
+            <span>Friends</span>
+            {friendRequests.length > 0 && (
+              <span className="absolute top-1 right-1/4 h-2.5 w-2.5 rounded-full bg-emerald-400" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => { setMainView('activity'); setActiveContext({ type: 'dms' }); setSidebarOpen(false); }}
+            className={`relative flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[11px] font-bold ${
+              mainView === 'activity' ? 'text-[var(--app-accent)]' : 'text-[var(--text-secondary)]'
+            }`}
+          >
+            <Activity className="h-5 w-5" />
+            <span>Active</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowNotificationsPanel(true)}
+            className={`relative flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[11px] font-bold ${
+              showNotificationsPanel ? 'text-[var(--app-accent)]' : 'text-[var(--text-secondary)]'
+            }`}
+          >
+            <Bell className="h-5 w-5" />
+            <span>Alerts</span>
+            {unreadMessageNotifications > 0 && (
+              <span className="absolute top-1 right-1/4 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[9px] font-extrabold text-white">
+                {unreadMessageNotifications > 99 ? '99+' : unreadMessageNotifications}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsSettingsOpen(true)}
+            className="flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[11px] font-bold text-[var(--text-secondary)]"
+          >
+            <div className="h-5 w-5 overflow-hidden rounded-full bg-gradient-to-br from-[var(--app-accent)] to-[var(--app-accent-hover)] text-[10px] font-black text-white flex items-center justify-center">
+              {user?.avatar ? <img src={user.avatar} alt="" className="h-full w-full object-cover" /> : (user?.username?.[0]?.toUpperCase() || 'U')}
+            </div>
+            <span>You</span>
+          </button>
+        </nav>
+      )}
     </CallProvider>
   );
 }

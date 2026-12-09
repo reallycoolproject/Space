@@ -40,7 +40,7 @@ export interface Sticker {
 
 interface EmojiGifPickerProps {
   isOpen: boolean;
-  onSelectGif: (url: string) => void;
+  onSelectGif?: (url: string) => void;
   onSelectEmoji: (emoji: string) => void;
   onSelectSticker?: (sticker: Sticker) => void;
   stickerMaker?: { userId: string; username: string };
@@ -49,11 +49,12 @@ interface EmojiGifPickerProps {
   customAssetsError?: string;
   onClose?: () => void;
   anchorRef?: React.RefObject<HTMLElement | null>;
+  initialTab?: 'emoji' | 'gif' | 'stickers';
 }
 
 export function EmojiGifPicker({
   isOpen,
-  onSelectGif,
+  onSelectGif = () => {},
   onSelectEmoji,
   onSelectSticker,
   stickerMaker,
@@ -61,11 +62,18 @@ export function EmojiGifPicker({
   customStickers = [],
   customAssetsError,
   onClose,
-  anchorRef
+  anchorRef,
+  initialTab = 'emoji'
 }: EmojiGifPickerProps) {
-  const [activeTab, setActiveTab] = useState<'emoji' | 'gif' | 'stickers'>('emoji');
+  const [activeTab, setActiveTab] = useState<'emoji' | 'gif' | 'stickers'>(initialTab);
   const [selectedEmojiSource, setSelectedEmojiSource] = useState<string>('default'); // 'default' or spaceId
   const [selectedStickerSource, setSelectedStickerSource] = useState<string>('all'); // 'all' or spaceId
+
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab);
+    }
+  }, [isOpen, initialTab]);
 
   // GIF states
   const [search, setSearch] = useState('');
@@ -231,7 +239,8 @@ export function EmojiGifPicker({
 
   // Calculate fixed popup coordinates anchored to anchorRef
   const [coords, setCoords] = useState<{
-    bottom: number;
+    top?: number;
+    bottom?: number;
     right?: number;
     left?: number;
     width: string;
@@ -259,19 +268,30 @@ export function EmojiGifPicker({
 
       if (anchorRef?.current) {
         const rect = anchorRef.current.getBoundingClientRect();
-        const bottomDist = Math.max(12, window.innerHeight - rect.top + 8);
         let rightDist = window.innerWidth - rect.right;
         if (rightDist < 16) rightDist = 16;
         if (window.innerWidth - rightDist - pickerWidth < 16) {
           rightDist = Math.max(16, window.innerWidth - pickerWidth - 16);
         }
 
-        setCoords({
-          bottom: bottomDist,
-          right: rightDist,
-          width: `${pickerWidth}px`,
-          height: `${pickerHeight}px`
-        });
+        const canFitAbove = rect.top >= pickerHeight + 16;
+        if (canFitAbove) {
+          const bottomDist = Math.max(12, window.innerHeight - rect.top + 8);
+          setCoords({
+            bottom: bottomDist,
+            right: rightDist,
+            width: `${pickerWidth}px`,
+            height: `${pickerHeight}px`
+          });
+        } else {
+          const topDist = Math.max(16, Math.min(rect.bottom + 8, window.innerHeight - pickerHeight - 16));
+          setCoords({
+            top: topDist,
+            right: rightDist,
+            width: `${pickerWidth}px`,
+            height: `${pickerHeight}px`
+          });
+        }
       } else {
         setCoords({
           bottom: 72,
@@ -405,7 +425,8 @@ export function EmojiGifPicker({
         transition={{ type: 'spring', damping: 25, stiffness: 350 }}
         className="fixed bg-[var(--app-panel)] border border-white/20 rounded-3xl shadow-2xl overflow-hidden flex flex-col z-[9999] backdrop-blur-2xl text-[var(--text-primary)]"
         style={{
-          bottom: coords ? `${coords.bottom}px` : '72px',
+          top: coords?.top !== undefined ? `${coords.top}px` : 'auto',
+          bottom: coords?.bottom !== undefined ? `${coords.bottom}px` : (coords?.top !== undefined ? 'auto' : '72px'),
           right: coords?.right !== undefined ? `${coords.right}px` : (coords?.left !== undefined ? 'auto' : '16px'),
           left: coords?.left !== undefined ? `${coords.left}px` : 'auto',
           width: coords?.width || 'min(94vw, 500px)',

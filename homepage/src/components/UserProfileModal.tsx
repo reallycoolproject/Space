@@ -1,16 +1,32 @@
 import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE } from '../config';
-import { UserPlus, UserMinus, UserX, Flag, X, Calendar, Link as LinkIcon, MoreVertical, Copy, Check, Users, Hash, Plus, Link2, ShieldCheck, ExternalLink, Edit3, Trash2, Palette, Sliders, Sparkles } from 'lucide-react';
+import { UserPlus, UserMinus, UserX, Flag, X, Calendar, Link as LinkIcon, MoreVertical, Copy, Check, Users, Hash, Plus, Link2, ShieldCheck, ExternalLink, Edit3, Trash2, Palette, Sliders, Sparkles, Clock, Film, Smile, Image as ImageIcon } from 'lucide-react';
+import EmojiPicker, { EmojiStyle, Theme } from 'emoji-picker-react';
 import { FloatingNote } from './FloatingNote';
-import { type NoteData } from './NoteModal';
 import { useAuth } from '../contexts/AuthContext';
 import { UserBadgesList } from './common/ProfileBadge';
 import { SpaceModeratorViewModal, type SpaceModerationDetails } from './spaces/SpaceModeratorViewModal';
-import { RichPresenceCard } from './connections/RichPresenceCard';
-import { ConnectionIcon, getProviderColor } from './connections/ConnectionIcons';
+import { KlipyGifModal } from './common/KlipyGifModal';
 import { createPortal } from 'react-dom';
 import { SPACE_GRADIENT_PRESETS } from './SettingsModal';
+
+export interface UserNote {
+  text?: string;
+  emoji?: string;
+  customEmoji?: {
+    name: string;
+    url: string;
+    animated?: boolean;
+    spaceId?: string;
+    spaceName?: string;
+  };
+  gif?: string;
+  duration?: '1hour' | '4hours' | '1day' | 'manual' | 'custom';
+  customDurationMinutes?: number;
+  createdAt?: string;
+  expiresAt?: string;
+}
 
 interface UserProfileModalProps {
   selectedProfile: any;
@@ -50,9 +66,20 @@ export function UserProfileModal({
   const [profileData, setProfileData] = useState<any>(selectedProfile);
   const [showMenu, setShowMenu] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [userNote, setUserNote] = useState<NoteData | null>(selectedProfile?.note || null);
+  const [userNote, setUserNote] = useState<UserNote | null>(selectedProfile?.note || null);
   const [isEditingNote, setIsEditingNote] = useState(false);
   const [noteInput, setNoteInput] = useState('');
+  const [noteEmoji, setNoteEmoji] = useState<string>('');
+  const [noteCustomEmoji, setNoteCustomEmoji] = useState<any>(null);
+  const [noteGif, setNoteGif] = useState<string>('');
+  const [noteDuration, setNoteDuration] = useState<'1hour' | '4hours' | '1day' | 'manual' | 'custom'>('1day');
+  const [customValue, setCustomValue] = useState<number>(2);
+  const [customUnit, setCustomUnit] = useState<'hours' | 'days'>('hours');
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [emojiPickerTab, setEmojiPickerTab] = useState<'standard' | 'space'>('standard');
+  const [spaceEmojiSearch, setSpaceEmojiSearch] = useState('');
+  const [showGifModal, setShowGifModal] = useState(false);
+  const [availableCustomEmojis, setAvailableCustomEmojis] = useState<any[]>([]);
   const [isSavingNote, setIsSavingNote] = useState(false);
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [editColor1, setEditColor1] = useState(selectedProfile?.themeGradient?.color1 || '#0099ff');
@@ -64,9 +91,7 @@ export function UserProfileModal({
   const [editBadges, setEditBadges] = useState<any[]>(selectedProfile?.badges || []);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [saveProfileError, setSaveProfileError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'connections' | 'friends' | 'spaces'>('connections');
-  const [userConnections, setUserConnections] = useState<any[]>(selectedProfile?.connections || []);
-  const [userActivity, setUserActivity] = useState<any>(selectedProfile?.activity || null);
+  const [activeTab, setActiveTab] = useState<'friends' | 'spaces'>('friends');
   const [mutualFriends, setMutualFriends] = useState<any[]>([]);
   const [mutualSpaces, setMutualSpaces] = useState<any[]>([]);
   const [selectedSpaceRoleIds, setSelectedSpaceRoleIds] = useState<string[]>(selectedProfile?.spaceRoleIds || []);
@@ -75,6 +100,19 @@ export function UserProfileModal({
   const [spaceModerationLoading, setSpaceModerationLoading] = useState(false);
   const [spaceModerationError, setSpaceModerationError] = useState<string | null>(null);
   const [isUpdatingSpaceMember, setIsUpdatingSpaceMember] = useState(false);
+
+  useEffect(() => {
+    fetch(`${API_BASE}/api/spaces/assets/available`, {
+      headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+    })
+      .then(res => res.json())
+      .then(data => {
+        if (data.ok && Array.isArray(data.emojis)) {
+          setAvailableCustomEmojis(data.emojis);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const loadSpaceModerationDetails = useCallback(async (isActive: () => boolean = () => true) => {
     setSpaceModerationLoading(true);
@@ -98,8 +136,6 @@ export function UserProfileModal({
     setProfileData(selectedProfile);
     setUserNote(selectedProfile?.note || null);
     setSelectedSpaceRoleIds(selectedProfile?.spaceRoleIds || []);
-    setUserConnections(selectedProfile?.connections || []);
-    setUserActivity(selectedProfile?.activity || null);
     setSpaceModerationDetails(null);
     setSpaceModerationError(null);
     setShowSpaceModeratorView(false);
@@ -128,8 +164,6 @@ export function UserProfileModal({
             if (data.user.bio) setEditBio(data.user.bio);
             if (data.user.pronouns) setEditPronouns(data.user.pronouns);
             if (data.user.note) setUserNote(data.user.note);
-            if (data.user.connections) setUserConnections(data.user.connections);
-            if (data.user.activity) setUserActivity(data.user.activity);
           }
         })
         .catch(err => console.error('Failed to load fresh user profile:', err));
@@ -231,30 +265,42 @@ export function UserProfileModal({
 
   const handleSaveInlineNote = async () => {
     const trimmed = noteInput.trim();
+    if (!trimmed && !noteEmoji && !noteCustomEmoji && !noteGif) return;
+
+    let customDurationMinutes: number | undefined;
+    if (noteDuration === 'custom') {
+      const val = Math.max(1, Number(customValue) || 1);
+      customDurationMinutes = customUnit === 'days' ? val * 24 * 60 : val * 60;
+    }
+
     setIsSavingNote(true);
     try {
-      await fetch(`${API_BASE}/api/auth/user/note`, {
+      const response = await fetch(`${API_BASE}/api/auth/user/note`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${localStorage.getItem('token')}`
         },
-        body: JSON.stringify({ text: trimmed, duration: '1day' })
+        body: JSON.stringify({
+          text: trimmed,
+          emoji: noteEmoji || undefined,
+          customEmoji: noteCustomEmoji || undefined,
+          gif: noteGif || undefined,
+          duration: noteDuration,
+          customDurationMinutes
+        })
       });
-      await fetch(`${API_BASE}/api/auth/profile`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${localStorage.getItem('token')}`
-        },
-        body: JSON.stringify({ customActivity: trimmed })
-      });
-      setProfileData((prev: any) => ({ ...prev, customActivity: trimmed, note: { ...(prev?.note || {}), text: trimmed } }));
-      setUserNote({ text: trimmed, duration: '1day' });
-      if (setUser && user) {
-        setUser({ ...user, customActivity: trimmed, note: { ...(user.note || {}), text: trimmed } } as any);
+      const data = await response.json();
+      if (data.ok && data.note) {
+        setProfileData((prev: any) => ({ ...prev, customActivity: trimmed, note: data.note }));
+        setUserNote(data.note);
+        if (setUser && user) {
+          setUser({ ...user, customActivity: trimmed, note: data.note } as any);
+        }
       }
       setIsEditingNote(false);
+      setShowEmojiPicker(false);
+      setShowGifModal(false);
     } catch (err) {
       console.error('Failed to save status note:', err);
     } finally {
@@ -269,20 +315,18 @@ export function UserProfileModal({
         method: 'DELETE',
         headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
       });
-      await fetch(`${API_BASE}/api/auth/profile`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${localStorage.getItem('token')}`
-        },
-        body: JSON.stringify({ customActivity: '' })
-      });
       setProfileData((prev: any) => ({ ...prev, customActivity: '', note: null }));
       setUserNote(null);
+      setNoteInput('');
+      setNoteEmoji('');
+      setNoteCustomEmoji(null);
+      setNoteGif('');
       if (setUser && user) {
         setUser({ ...user, customActivity: '', note: null } as any);
       }
       setIsEditingNote(false);
+      setShowEmojiPicker(false);
+      setShowGifModal(false);
     } catch (err) {
       console.error('Failed to clear status note:', err);
     } finally {
@@ -378,10 +422,14 @@ export function UserProfileModal({
   if (!selectedProfile) return null;
 
   const isOwnProfile = user?.userId === selectedProfile.userId;
-  const userStatus = selectedProfile.status || 'active';
+  const rawStatus = (isOwnProfile ? (user as any)?.status : undefined) || profileData?.status || selectedProfile?.status || 'active';
+  const userStatus = rawStatus === 'active' ? 'online' : rawStatus;
   const userBio = selectedProfile.bio || 'No bio yet';
   const userWebsite = selectedProfile.website || '';
-  const joinedDate = selectedProfile.createdAt ? new Date(selectedProfile.createdAt).toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric' }) : 'Unknown';
+  const rawCreated = profileData?.createdAt || selectedProfile?.createdAt || (isOwnProfile ? (user as any)?.createdAt : undefined) || profileData?.joinedAt || selectedProfile?.joinedAt;
+  const joinedDate = rawCreated && !isNaN(new Date(rawCreated).getTime())
+    ? new Date(rawCreated).toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric' })
+    : 'Recently';
   const userPronouns = selectedProfile.pronouns || '';
   const spaceRolesForCard = Array.isArray(profileData.spaceAvailableRoles) && Array.isArray(profileData.spaceRoleIds)
     ? profileData.spaceAvailableRoles.filter((role: { id: string }) => profileData.spaceRoleIds.includes(role.id))
@@ -491,18 +539,22 @@ export function UserProfileModal({
             <div className="px-6 py-4">
               <div className="flex flex-col items-start gap-1">
                 {/* Y2K Frutiger Aero Glossy Note Bubble */}
-                {!isEditingNote && (currentNoteText || isOwnProfile) && (
+                {!isEditingNote && ((userNote?.text || userNote?.emoji || userNote?.customEmoji || userNote?.gif || profileData?.customActivity) || isOwnProfile) && (
                   <div className="relative mb-2 z-20">
                     <button
                       type="button"
                       onClick={() => {
                         if (isOwnProfile) {
+                          setNoteInput(userNote?.text || profileData?.customActivity || '');
+                          setNoteEmoji(userNote?.emoji || '');
+                          setNoteCustomEmoji(userNote?.customEmoji || null);
+                          setNoteGif(userNote?.gif || '');
+                          setNoteDuration(userNote?.duration || '1day');
                           setIsEditingNote(true);
-                          setNoteInput(currentNoteText || '');
                         }
                       }}
                       title={isOwnProfile ? "Click to set or change your status note" : undefined}
-                      className={`group relative max-w-[270px] text-left px-3.5 py-1.5 rounded-2xl transition-all select-none ${
+                      className={`group relative max-w-[290px] text-left px-3.5 py-2 rounded-2xl transition-all select-none ${
                         isOwnProfile ? 'cursor-pointer hover:scale-[1.02] hover:shadow-lg' : 'cursor-default'
                       }`}
                       style={{
@@ -513,9 +565,15 @@ export function UserProfileModal({
                       }}
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-xs shrink-0">💭</span>
+                        {userNote?.customEmoji ? (
+                          <img src={userNote.customEmoji.url} alt={userNote.customEmoji.name} className="w-4 h-4 object-contain shrink-0" />
+                        ) : userNote?.emoji ? (
+                          <span className="text-base shrink-0 leading-none">{userNote.emoji}</span>
+                        ) : (
+                          <span className="text-xs shrink-0">💭</span>
+                        )}
                         <span className="text-xs font-bold truncate">
-                          {currentNoteText || (isOwnProfile ? "Share what's on your mind…" : '')}
+                          {userNote?.text || profileData?.customActivity || (isOwnProfile ? "Share what's on your mind…" : '')}
                         </span>
                         {isOwnProfile && (
                           <span className="opacity-0 group-hover:opacity-100 transition-opacity text-[11px] text-blue-600 font-bold ml-1">
@@ -523,6 +581,16 @@ export function UserProfileModal({
                           </span>
                         )}
                       </div>
+                      {userNote?.gif && (
+                        <div className="rounded-xl overflow-hidden max-h-48 w-full mt-1.5 border border-black/10 shadow-xs bg-black/5 flex items-center justify-center">
+                          <img src={userNote.gif} alt="Note GIF" className="w-full max-h-48 object-contain rounded-xl" />
+                        </div>
+                      )}
+                      {userNote?.expiresAt && (
+                        <span className="text-[9px] text-slate-500 font-medium block mt-0.5">
+                          Expires {new Date(userNote.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      )}
                       {/* Tail pointing down toward avatar */}
                       <div 
                         className="absolute -bottom-1.5 left-6 w-3 h-3 rotate-45"
@@ -539,40 +607,279 @@ export function UserProfileModal({
                 {/* Inline Note Editor for Profile Owner */}
                 {isEditingNote && isOwnProfile && (
                   <div 
-                    className="p-3 rounded-2xl shadow-2xl border border-white/70 mb-2 w-full max-w-[270px] animate-in fade-in z-30"
+                    className="p-3 rounded-2xl shadow-2xl border border-white/70 mb-2 w-full max-w-[310px] animate-in fade-in z-30"
                     style={{
                       background: 'linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(228, 246, 255, 0.95) 100%)',
                       boxShadow: `0 8px 25px ${cardColor1}60`,
                       color: '#0f172a'
                     }}
                   >
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="text-xs font-bold text-slate-800 flex items-center gap-1">
-                        <span>💭</span> Status Note
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <span className="text-sm">💭</span> Set Status Note
                       </span>
                       <button
                         type="button"
-                        onClick={() => setIsEditingNote(false)}
+                        onClick={() => {
+                          setIsEditingNote(false);
+                          setShowEmojiPicker(false);
+                          setShowGifModal(false);
+                        }}
                         className="text-slate-400 hover:text-slate-700 text-xs font-bold p-0.5"
                       >
                         ✕
                       </button>
                     </div>
+
+                    {/* Emoji / GIF Quick Bar */}
+                    <div className="flex items-center gap-1.5 mb-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => setShowEmojiPicker(!showEmojiPicker)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-all ${
+                          noteEmoji || noteCustomEmoji 
+                            ? 'bg-blue-50 border-blue-300 text-blue-700' 
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {noteCustomEmoji ? (
+                          <img src={noteCustomEmoji.url} alt="" className="w-3.5 h-3.5 object-contain" />
+                        ) : noteEmoji ? (
+                          <span className="leading-none">{noteEmoji}</span>
+                        ) : (
+                          <Smile size={13} />
+                        )}
+                        <span>{noteCustomEmoji ? noteCustomEmoji.name : noteEmoji ? 'Emoji' : 'Add Emoji'}</span>
+                      </button>
+
+                      {(noteEmoji || noteCustomEmoji) && (
+                        <button
+                          type="button"
+                          onClick={() => { setNoteEmoji(''); setNoteCustomEmoji(null); }}
+                          title="Remove emoji"
+                          className="text-[10px] text-slate-400 hover:text-red-500 font-bold px-1"
+                        >
+                          ✕
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setShowGifModal(true)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-all ${
+                          noteGif 
+                            ? 'bg-purple-50 border-purple-300 text-purple-700' 
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Film size={13} />
+                        <span>{noteGif ? 'GIF Added' : 'Attach GIF'}</span>
+                      </button>
+
+                      {noteGif && (
+                        <button
+                          type="button"
+                          onClick={() => setNoteGif('')}
+                          title="Remove GIF"
+                          className="text-[10px] text-slate-400 hover:text-red-500 font-bold px-1"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Emoji Drawer with ALL Standard Emojis & Space Emojis */}
+                    {showEmojiPicker && (
+                      <div className="mb-2 p-2.5 bg-white/95 backdrop-blur-md rounded-2xl border border-slate-200 shadow-xl max-w-[310px]">
+                        {/* Tab Selector */}
+                        <div className="flex items-center gap-1 mb-2 bg-slate-100 p-1 rounded-xl">
+                          <button
+                            type="button"
+                            onClick={() => setEmojiPickerTab('standard')}
+                            className={`flex-1 py-1 rounded-lg text-xs font-bold transition-all ${
+                              emojiPickerTab === 'standard'
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-500 hover:text-slate-800'
+                            }`}
+                          >
+                            All Emojis
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEmojiPickerTab('space')}
+                            className={`flex-1 py-1 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 ${
+                              emojiPickerTab === 'space'
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-500 hover:text-slate-800'
+                            }`}
+                          >
+                            <span>Space Emojis</span>
+                            {availableCustomEmojis.length > 0 && (
+                              <span className="text-[10px] bg-slate-200 px-1.5 py-0.2 rounded-full font-bold">
+                                {availableCustomEmojis.length}
+                              </span>
+                            )}
+                          </button>
+                        </div>
+
+                        {/* Tab 1: All Standard Emojis */}
+                        {emojiPickerTab === 'standard' && (
+                          <div className="overflow-hidden rounded-xl border border-slate-100">
+                            <EmojiPicker
+                              onEmojiClick={(emojiData) => {
+                                setNoteEmoji(emojiData.emoji);
+                                setNoteCustomEmoji(null);
+                                setShowEmojiPicker(false);
+                              }}
+                              autoFocusSearch={false}
+                              theme={Theme.LIGHT}
+                              emojiStyle={EmojiStyle.NATIVE}
+                              searchPlaceHolder="Search all emojis..."
+                              width="100%"
+                              height={260}
+                              lazyLoadEmojis={true}
+                            />
+                          </div>
+                        )}
+
+                        {/* Tab 2: Space Emojis */}
+                        {emojiPickerTab === 'space' && (
+                          <div className="space-y-2">
+                            <input
+                              type="text"
+                              value={spaceEmojiSearch}
+                              onChange={(e) => setSpaceEmojiSearch(e.target.value)}
+                              placeholder="Search space emojis..."
+                              className="w-full px-2.5 py-1.5 bg-slate-100 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 outline-none placeholder:text-slate-400 focus:bg-white"
+                            />
+                            <div className="flex flex-wrap gap-1 max-h-52 overflow-y-auto custom-scrollbar p-1">
+                              {availableCustomEmojis
+                                .filter(asset => !spaceEmojiSearch.trim() || asset.name.toLowerCase().includes(spaceEmojiSearch.toLowerCase()) || (asset.spaceName && asset.spaceName.toLowerCase().includes(spaceEmojiSearch.toLowerCase())))
+                                .map((asset: any) => (
+                                  <button
+                                    key={asset.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setNoteCustomEmoji({
+                                        name: asset.name,
+                                        url: asset.url,
+                                        animated: asset.animated
+                                      });
+                                      setNoteEmoji('');
+                                      setShowEmojiPicker(false);
+                                    }}
+                                    title={`:${asset.name}:`}
+                                    className="w-8 h-8 p-1 flex items-center justify-center rounded-lg hover:bg-slate-100 transition-transform hover:scale-125"
+                                  >
+                                    <img src={asset.url} alt={asset.name} className="w-6 h-6 object-contain pointer-events-none select-none" />
+                                  </button>
+                                ))}
+
+                              {availableCustomEmojis.length === 0 && (
+                                <p className="text-center text-xs text-slate-400 py-6 w-full">
+                                  No custom emojis found in your spaces.
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* GIF Preview in editor */}
+                    {noteGif && (
+                      <div className="relative mb-2 rounded-xl overflow-hidden border border-purple-200 max-h-36 bg-black/5 flex items-center justify-center">
+                        <img src={noteGif} alt="Attached GIF" className="w-full max-h-36 object-contain rounded-xl" />
+                        <button
+                          type="button"
+                          onClick={() => setNoteGif('')}
+                          className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-black/60 text-white flex items-center justify-center text-xs hover:bg-black"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Text Input */}
                     <input
                       type="text"
                       value={noteInput}
                       onChange={e => setNoteInput(e.target.value)}
-                      placeholder="Type whatever you want…"
-                      maxLength={100}
+                      placeholder="What's on your mind?…"
+                      maxLength={150}
                       autoFocus
                       onKeyDown={e => {
                         if (e.key === 'Enter') handleSaveInlineNote();
                         if (e.key === 'Escape') setIsEditingNote(false);
                       }}
-                      className="w-full px-3 py-1.5 rounded-xl border border-blue-200 bg-white text-xs text-slate-900 outline-none focus:ring-2 focus:ring-blue-400 font-medium mb-2"
+                      className="w-full px-3 py-1.5 rounded-xl border border-blue-200 bg-white text-xs text-slate-900 outline-none focus:ring-2 focus:ring-blue-400 font-medium mb-2.5"
                     />
+
+                    {/* Duration Picker */}
+                    <div className="mb-3 bg-white/70 p-2 rounded-xl border border-blue-100">
+                      <div className="text-[10px] font-bold text-slate-600 flex items-center gap-1 mb-1.5">
+                        <Clock size={11} /> Clear status after
+                      </div>
+                      <div className="grid grid-cols-2 gap-1 mb-1.5">
+                        {[
+                          { id: '1hour', label: '1 Hour' },
+                          { id: '4hours', label: '4 Hours' },
+                          { id: '1day', label: '24 Hours' },
+                          { id: 'manual', label: 'Don\'t clear' }
+                        ].map(preset => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => setNoteDuration(preset.id as any)}
+                            className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-all ${
+                              noteDuration === preset.id
+                                ? 'bg-blue-500 text-white border-blue-600 shadow-xs'
+                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Custom Duration Toggle */}
+                      <button
+                        type="button"
+                        onClick={() => setNoteDuration('custom')}
+                        className={`w-full px-2 py-1 rounded-lg text-[11px] font-semibold border transition-all text-center mb-1 ${
+                          noteDuration === 'custom'
+                            ? 'bg-blue-500 text-white border-blue-600 shadow-xs'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        Custom duration…
+                      </button>
+
+                      {noteDuration === 'custom' && (
+                        <div className="flex items-center gap-1.5 mt-1.5 animate-in fade-in">
+                          <input
+                            type="number"
+                            min={1}
+                            max={customUnit === 'days' ? 365 : 8760}
+                            value={customValue}
+                            onChange={e => setCustomValue(Math.max(1, parseInt(e.target.value) || 1))}
+                            className="w-16 px-2 py-1 rounded-lg border border-blue-200 bg-white text-xs font-bold text-slate-800 text-center"
+                          />
+                          <select
+                            value={customUnit}
+                            onChange={e => setCustomUnit(e.target.value as any)}
+                            className="flex-1 px-2 py-1 rounded-lg border border-blue-200 bg-white text-xs font-semibold text-slate-700"
+                          >
+                            <option value="hours">Hours</option>
+                            <option value="days">Days</option>
+                          </select>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Bottom Actions */}
                     <div className="flex items-center justify-between gap-1.5">
-                      {currentNoteText ? (
+                      {(userNote?.text || userNote?.emoji || userNote?.customEmoji || userNote?.gif || profileData?.customActivity) ? (
                         <button
                           type="button"
                           onClick={handleClearInlineNote}
@@ -580,12 +887,12 @@ export function UserProfileModal({
                         >
                           Clear
                         </button>
-                      ) : <span className="text-[10px] text-slate-400">{noteInput.length}/100</span>}
+                      ) : <span className="text-[10px] text-slate-400">{noteInput.length}/150</span>}
                       <button
                         type="button"
-                        disabled={isSavingNote}
+                        disabled={isSavingNote || (!noteInput.trim() && !noteEmoji && !noteCustomEmoji && !noteGif)}
                         onClick={handleSaveInlineNote}
-                        className="px-3.5 py-1 rounded-lg text-xs font-bold text-white bg-gradient-to-r from-blue-500 to-indigo-600 shadow-md hover:brightness-110 transition-all disabled:opacity-50"
+                        className="px-4 py-1.5 rounded-lg text-xs font-bold text-white bg-gradient-to-r from-blue-500 to-indigo-600 shadow-md hover:brightness-110 transition-all disabled:opacity-50"
                       >
                         {isSavingNote ? 'Saving…' : 'Save'}
                       </button>
@@ -605,9 +912,9 @@ export function UserProfileModal({
                     )}
                   </div>
                   <div className={`absolute bottom-1 right-1 w-4 h-4 rounded-full border-2 border-slate-900 z-20 ${
-                    userStatus === 'active' ? 'bg-green-500' : 
-                    userStatus === 'inactive' ? 'bg-yellow-500' : 
-                    userStatus === 'dnd' ? 'bg-red-500' : 'bg-gray-500'
+                    userStatus === 'active' || userStatus === 'online' ? 'bg-green-500' : 
+                    userStatus === 'inactive' ? 'bg-amber-400' : 
+                    userStatus === 'dnd' ? 'bg-red-500' : 'bg-zinc-400'
                   }`} />
                 </div>
               </div>
@@ -637,38 +944,6 @@ export function UserProfileModal({
                   )}
                 </div>
 
-                {/* Live Rich Presence Activity */}
-                {userActivity && (
-                  <div className="mb-4">
-                    <RichPresenceCard activity={userActivity} />
-                  </div>
-                )}
-
-                {/* Verified Connections Quick Bar */}
-                {userConnections.length > 0 && (
-                  <div className="mb-4 rounded-xl border p-3 backdrop-blur-md" style={adaptiveCardBoxStyle}>
-                    <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-[var(--text-secondary)] mb-2">
-                      <Link2 className="h-3 w-3" /> Connected Accounts ({userConnections.length})
-                    </p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {userConnections.map((conn: any) => (
-                        <a
-                          key={conn.id || conn.provider}
-                          href={conn.profileUrl || '#'}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold text-white transition-all shadow-xs" style={adaptiveInnerBoxStyle}
-                        >
-                          <div className="w-3.5 h-3.5 flex items-center justify-center" style={{ color: getProviderColor(conn.provider) }}>
-                            <ConnectionIcon provider={conn.provider} size={13} />
-                          </div>
-                          <span className="truncate max-w-[110px]">{conn.displayName || conn.username}</span>
-                          <span className="text-blue-400 text-[10px]">✓</span>
-                        </a>
-                      ))}
-                    </div>
-                  </div>
-                )}
               {spaceRolesForCard.length > 0 && (
                 <section className="mb-4 rounded-xl border border-[var(--app-border)] bg-[var(--app-panel)] p-3">
                   <div className="mb-2 flex items-center justify-between">
@@ -1152,20 +1427,6 @@ export function UserProfileModal({
                   Your badges are proudly displayed on your profile. The OG Badge is exclusive to the first 100 members of Space.
                 </p>
               </div>
-
-              <div className="p-5 rounded-2xl shadow-md space-y-3 text-white" style={adaptiveCardBoxStyle}>
-                <h4 className="text-xs font-bold uppercase tracking-wider text-white/90">Account Details</h4>
-                <div className="grid grid-cols-2 gap-3 text-xs">
-                  <div className="p-3 rounded-xl border backdrop-blur-md" style={adaptiveInnerBoxStyle}>
-                    <span className="text-white/70 block">Registered</span>
-                    <span className="font-bold text-white">{joinedDate}</span>
-                  </div>
-                  <div className="p-3 rounded-xl border backdrop-blur-md" style={adaptiveInnerBoxStyle}>
-                    <span className="text-white/70 block">Status</span>
-                    <span className="font-bold capitalize" style={{ color: cardColor1 }}>{userStatus}</span>
-                  </div>
-                </div>
-              </div>
             </div>
           )
         ) : (
@@ -1179,19 +1440,6 @@ export function UserProfileModal({
                 boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.3)'
               }}
             >
-              <button
-                onClick={() => setActiveTab('connections')}
-                style={activeTab === 'connections' ? adaptiveButtonStyle : adaptiveSecondaryButtonStyle}
-                className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                  activeTab === 'connections' 
-                    ? 'frutiger-btn text-white shadow-xs' 
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)]'
-                }`}
-              >
-                <ShieldCheck className="w-4 h-4" />
-                Connections
-                <span className="px-1.5 py-0.5 bg-black/20 rounded-full text-[10px]">({userConnections.length})</span>
-              </button>
               <button
                 onClick={() => setActiveTab('friends')}
                 style={activeTab === 'friends' ? adaptiveButtonStyle : adaptiveSecondaryButtonStyle}
@@ -1222,56 +1470,7 @@ export function UserProfileModal({
 
             {/* Content */}
             <div className="flex-1 overflow-y-auto p-6">
-              {activeTab === 'connections' ? (
-                <div className="space-y-3">
-                  {userConnections.length === 0 ? (
-                    <p className="text-center text-[var(--text-secondary)] text-sm py-8">No public connections linked</p>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      {userConnections.map((conn: any) => {
-                        const brandColor = getProviderColor(conn.provider);
-                        return (
-                          <div
-                            key={conn.id || conn.provider}
-                            className="p-3.5 rounded-2xl border shadow-xs flex items-center justify-between gap-3 group text-white" style={adaptiveCardBoxStyle}
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <div
-                                className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 shadow-xs"
-                                style={{ backgroundColor: brandColor }}
-                              >
-                                <ConnectionIcon provider={conn.provider} size={20} />
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="font-bold text-xs text-[var(--text-primary)] truncate">
-                                    {conn.displayName || conn.username}
-                                  </span>
-                                  <span className="text-blue-400 text-xs">✓</span>
-                                </div>
-                                <p className="text-[11px] text-[var(--text-secondary)] capitalize truncate">
-                                  {conn.provider}
-                                </p>
-                              </div>
-                            </div>
-                            {conn.profileUrl && (
-                              <a
-                                href={conn.profileUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="p-2 rounded-lg text-[var(--text-secondary)] hover:text-white hover:bg-[var(--app-surface-hover)] transition-colors"
-                                title="View on external platform"
-                              >
-                                <ExternalLink className="w-4 h-4" />
-                              </a>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              ) : activeTab === 'friends' ? (
+              {activeTab === 'friends' ? (
                 <div className="grid grid-cols-2 gap-3">
                   {mutualFriends.map((friend) => (
                     <button
@@ -1284,12 +1483,16 @@ export function UserProfileModal({
                           {friend.avatar ? <img src={friend.avatar} className="w-full h-full object-cover" /> : friend.username[0].toUpperCase()}
                         </div>
                         <div className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--app-surface)] ${
-                          friend.status === 'active' ? 'bg-green-500' : 'bg-gray-500'
+                          friend.status === 'active' ? 'bg-green-500' : 
+                          friend.status === 'inactive' ? 'bg-amber-400' : 
+                          friend.status === 'dnd' ? 'bg-red-500' : 'bg-zinc-400'
                         }`} />
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-medium text-[var(--text-primary)] truncate">{friend.displayName || friend.username}</p>
-                        <p className="text-xs text-[var(--text-secondary)]">{friend.status === 'active' ? 'Online' : 'Offline'}</p>
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          {friend.status === 'active' ? 'Online' : friend.status === 'inactive' ? 'Idle' : friend.status === 'dnd' ? 'Do Not Disturb' : 'Offline'}
+                        </p>
                       </div>
                     </button>
                   ))}
@@ -1328,6 +1531,16 @@ export function UserProfileModal({
         onRefresh={() => void loadSpaceModerationDetails()}
         onClose={() => setShowSpaceModeratorView(false)}
       />}
+
+      <KlipyGifModal
+        isOpen={showGifModal}
+        onClose={() => setShowGifModal(false)}
+        onSelectGif={(url) => {
+          setNoteGif(url);
+          setShowGifModal(false);
+        }}
+        title="Choose Note GIF"
+      />
     </div>,
     document.body
   );

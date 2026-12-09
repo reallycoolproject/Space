@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ChevronLeft, Users, Hash, Info, MessageCircle, Image as ImageIcon, Sliders, X, Bell, BellOff, Phone, Video, PhoneOff, PhoneIncoming, Volume2, Play, Square, Upload, Trash2, Music, Sparkles } from 'lucide-react';
+import { ChevronLeft, Users, Hash, Info, MessageCircle, Image as ImageIcon, Sliders, X, Bell, BellOff, Phone, Video, PhoneOff, PhoneIncoming, Volume2, Play, Square, Upload, Trash2, Music, Sparkles, Pin, Star } from 'lucide-react';
 import { API_BASE } from '../../config';
 import { encryptText, encryptMessagePayload, encryptGroupMessagePayload } from '../../utils/crypto';
 import { cacheSentMessageMemory, getSentMessageMemory, saveSentMessageToDB, getLocalPublicKey } from '../../utils/db';
@@ -19,6 +19,10 @@ import { useThemeCustomization } from '../../contexts/ThemeContext';
 import { ImageCropModal, type CropResult } from '../common/ImageCropModal';
 import { useCallOptional } from '../../calls/CallContext';
 import type { CallMedia } from '../../calls/types';
+import { PinnedPanel, type PinnedPanelItem } from '../common/PinnedPanel';
+import { getSavedMessages, removeSavedMessage, saveMessage, type SavedMessageItem } from '../../utils/pins';
+import { uploadFileToServer } from '../../utils/upload';
+import { getCachedSpaceAssets, setCachedSpaceAssets } from '../../utils/spaceAssetsCache';
 
 const isEncryptedEnvelope = (content: string) => {
   try {
@@ -43,13 +47,21 @@ interface ChatWindowProps {
   isMobile: boolean;
   spaces?: any[];
   acceptedUsers?: string[];
+  initialMessageId?: string;
 }
 
 export function ChatWindow({
-  activeContext, setActiveContext, user, friends, nicknames, privateKey, socket, onViewProfile, onMessagesChange, isMobile, spaces = []
+  activeContext, setActiveContext, user, friends, nicknames, privateKey, socket, onViewProfile, onMessagesChange, isMobile, spaces = [], initialMessageId
 }: ChatWindowProps) {
   const { isPrivateKeyReady, keyInitializationError, retryKeyInitialization, logout, token } = useAuth();
   const [messages, setMessages] = useState<Message[]>([]);
+  const [savedItems, setSavedItems] = useState<SavedMessageItem[]>([]);
+  const [privatePinnedIds, setPrivatePinnedIds] = useState<Set<string>>(new Set());
+  const [starredIds, setStarredIds] = useState<Set<string>>(new Set());
+  const [pinsPanelOpen, setPinsPanelOpen] = useState(false);
+  const [starsPanelOpen, setStarsPanelOpen] = useState(false);
+  const jumpTargetRef = useRef('');
+  const jumpScrollTimerRef = useRef<number | null>(null);
   const [showGifPicker, setShowGifPicker] = useState(false);
   const [customSpaceEmojis, setCustomSpaceEmojis] = useState<Array<{ id: string; name: string; url: string; spaceId: string; spaceName: string }>>([]);
   const [customSpaceStickers, setCustomSpaceStickers] = useState<Array<{ id: string; name: string; url: string; associatedEmoji?: string; spaceId: string; spaceName: string }>>([]);
@@ -58,7 +70,7 @@ export function ChatWindow({
   useEffect(() => {
     if (!token) return;
     let controller = new AbortController();
-    const refresh = () => {
+    const fetchFresh = () => {
       controller.abort();
       controller = new AbortController();
       void fetch(`${API_BASE}/api/spaces/assets/available`, {
@@ -67,8 +79,11 @@ export function ChatWindow({
       }).then(async response => {
         const data = await response.json();
         if (!response.ok || !data.ok) throw new Error(data.message || 'Could not load Space assets.');
-        setCustomSpaceEmojis(data.emojis || []);
-        setCustomSpaceStickers(data.stickers || []);
+        const emojis = data.emojis || [];
+        const stickers = data.stickers || [];
+        setCachedSpaceAssets(emojis, stickers);
+        setCustomSpaceEmojis(emojis);
+        setCustomSpaceStickers(stickers);
         setCustomSpaceAssetError('');
       }).catch(error => {
         if (error instanceof DOMException && error.name === 'AbortError') return;
@@ -76,11 +91,19 @@ export function ChatWindow({
         setCustomSpaceAssetError(error instanceof Error ? error.message : 'Could not load Space assets.');
       });
     };
-    refresh();
-    window.addEventListener('space-assets-updated', refresh);
+
+    const cached = getCachedSpaceAssets();
+    if (cached) {
+      setCustomSpaceEmojis(cached.emojis);
+      setCustomSpaceStickers(cached.stickers);
+    } else {
+      fetchFresh();
+    }
+
+    window.addEventListener('space-assets-updated', fetchFresh);
     return () => {
       controller.abort();
-      window.removeEventListener('space-assets-updated', refresh);
+      window.removeEventListener('space-assets-updated', fetchFresh);
     };
   }, [token]);
 
@@ -114,6 +137,11 @@ export function ChatWindow({
   // Typing & Online Status
   const [typingUsers, setTypingUsers] = useState<Record<string, { username: string; timestamp: number }>>({});
   const readQueuedRef = useRef<Set<string>>(new Set());
+  const dmRecipientKeyCacheRef = useRef<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    setTypingUsers({});
+  }, [activeContext.id]);
   
   // One-time message request state
   const [pendingMessageRequest, setPendingMessageRequest] = useState<any>(null);
@@ -186,6 +214,43 @@ export function ChatWindow({
     }
     return activeContext.id ? String(activeContext.id) : '';
   }, [activeContext.type, activeContext.id, user?.userId]);
+
+  const isSelfDm = activeContext.type === 'dms' && Boolean(user?.userId) && activeContext.id === user?.userId;
+  const savedRoomLabel = isSelfDm
+    ? 'Saved Messages'
+    : activeContext.name || (activeContext.type === 'dms' ? 'Direct message' : 'Group chat');
+
+  const refreshSavedMessages = useCallback(async () => {
+    if (!currentRoomId) {
+      setSavedItems([]);
+      setPrivatePinnedIds(new Set());
+      setStarredIds(new Set());
+      return;
+    }
+    try {
+      const roomItems = await getSavedMessages(undefined, currentRoomId);
+      const allStars = isSelfDm ? await getSavedMessages('star') : [];
+      const merged = isSelfDm
+        ? [...roomItems.filter(item => item.kind === 'pin'), ...allStars.filter(item => !roomItems.some(roomItem => roomItem.id === item.id))]
+        : roomItems;
+      setSavedItems(merged);
+      setPrivatePinnedIds(new Set(roomItems.filter(item => item.kind === 'pin').map(item => item.messageId)));
+      setStarredIds(new Set((isSelfDm ? allStars : roomItems.filter(item => item.kind === 'star')).map(item => item.messageId)));
+    } catch (caught) {
+      console.error('Could not load saved messages', caught);
+    }
+  }, [currentRoomId, isSelfDm]);
+
+  useEffect(() => {
+    void refreshSavedMessages();
+  }, [refreshSavedMessages]);
+
+  useEffect(() => {
+    if (!socket) return;
+    const handleSaved = () => { void refreshSavedMessages(); };
+    socket.on('saved:messages-updated', handleSaved);
+    return () => { socket.off('saved:messages-updated', handleSaved); };
+  }, [refreshSavedMessages, socket]);
 
   useEffect(() => {
     if (!currentRoomId || (activeContext.type === 'dms' && activeContext.id === user?.userId)) {
@@ -271,10 +336,15 @@ export function ChatWindow({
     });
   }, []);
 
-  // Scroll to bottom when messages change
+  // Scroll to bottom when messages change, unless we're jumping to a saved message.
   useEffect(() => {
+    if (jumpTargetRef.current) return;
     scrollToBottom();
   }, [memoizedMessages.length, scrollToBottom]);
+
+  useEffect(() => () => {
+    if (jumpScrollTimerRef.current) window.clearTimeout(jumpScrollTimerRef.current);
+  }, []);
 
   // Notify parent of messages changes for reporting
   useEffect(() => {
@@ -300,8 +370,9 @@ export function ChatWindow({
       joinRoom();
       socket.on('connect', joinRoom);
 
-      // Load messages
-      fetch(`${API_BASE}/api/messages/${roomId}`, {
+      // Load messages (anchored around a saved message when jumping)
+      const anchorId = initialMessageId || '';
+      fetch(`${API_BASE}/api/messages/${roomId}${anchorId ? `?around=${encodeURIComponent(anchorId)}` : ''}`, {
         headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
       })
       .then(res => res.json())
@@ -317,6 +388,14 @@ export function ChatWindow({
             });
             return Array.from(mergedMessages.values()).sort((left, right) => new Date(left.timestamp).getTime() - new Date(right.timestamp).getTime());
           });
+          if (anchorId && data.messages.some((message: Message) => message.id === anchorId)) {
+            jumpTargetRef.current = anchorId;
+            if (jumpScrollTimerRef.current) window.clearTimeout(jumpScrollTimerRef.current);
+            jumpScrollTimerRef.current = window.setTimeout(() => {
+              document.getElementById(`message-${anchorId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              jumpScrollTimerRef.current = window.setTimeout(() => { jumpTargetRef.current = ''; }, 800);
+            }, 180);
+          }
         }
       })
       .catch(console.error);
@@ -432,7 +511,7 @@ export function ChatWindow({
       setGroupSecurityMessage('');
       setGroupKeyStatus(null);
     }
-  }, [activeContext, socket, user?.userId, isPrivateKeyReady]);
+  }, [activeContext, socket, user?.userId, isPrivateKeyReady, initialMessageId]);
 
   useEffect(() => {
     if (!user?.userId || !activeContext.id || messages.length === 0 || localStorage.getItem('readReceipts') === 'false') return;
@@ -533,6 +612,22 @@ export function ChatWindow({
       setMessages(prev => prev.map(m => m.id === data.messageId ? { ...m, readBy: data.readBy } : m));
     };
 
+    const handleKeyUpdated = (data: { userId?: string; id?: string; username?: string; publicKey: string }) => {
+      if (data?.publicKey) {
+        if (data.userId) {
+          dmRecipientKeyCacheRef.current.set(data.userId, data.publicKey);
+          setGroupPublicKeys(prev => ({ ...prev, [data.userId!]: data.publicKey }));
+        }
+        if (data.id) {
+          dmRecipientKeyCacheRef.current.set(data.id, data.publicKey);
+          setGroupPublicKeys(prev => ({ ...prev, [data.id!]: data.publicKey }));
+        }
+        if (data.username) {
+          dmRecipientKeyCacheRef.current.set(data.username, data.publicKey);
+        }
+      }
+    };
+
     socket.on('message:receive', handleReceive);
     socket.on('message:edited', handleEdited);
     socket.on('message:deleted', handleDeleted);
@@ -540,6 +635,7 @@ export function ChatWindow({
     socket.on('message:reacted', handleReacted);
     socket.on('message:delivered', handleDelivered);
     socket.on('message:read', handleRead);
+    socket.on('user:public_key_updated', handleKeyUpdated);
 
     return () => {
       socket.off('connect', reconnectRoom);
@@ -550,6 +646,7 @@ export function ChatWindow({
       socket.off('message:reacted', handleReacted);
       socket.off('message:delivered', handleDelivered);
       socket.off('message:read', handleRead);
+      socket.off('user:public_key_updated', handleKeyUpdated);
     };
   }, [socket, user]);
 
@@ -618,32 +715,46 @@ export function ChatWindow({
 
     let recipientPubKey = '';
     if (activeContext.type === 'dms' && activeContext.id) {
-      try {
-        const res = await fetch(`${API_BASE}/api/auth/user/${activeContext.id}/public-key`, {
-          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-        });
-        const data = await res.json();
-        if (data.ok) recipientPubKey = data.publicKey;
-      } catch (e) { console.error(e) }
+      if (activeContext.id === user?.userId) {
+        recipientPubKey = user?.publicKey || getLocalPublicKey(user.userId) || '';
+      } else {
+        const cachedKey = dmRecipientKeyCacheRef.current.get(activeContext.id);
+        if (cachedKey) recipientPubKey = cachedKey;
+        try {
+          const res = await fetch(`${API_BASE}/api/auth/user/${activeContext.id}/public-key`, {
+            headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+          });
+          const data = await res.json();
+          if (data.ok && data.publicKey) {
+            recipientPubKey = data.publicKey;
+            dmRecipientKeyCacheRef.current.set(activeContext.id, data.publicKey);
+          }
+        } catch (e) { console.error(e) }
+      }
     }
     
     try {
       const clientMsgId = Date.now().toString() + Math.random().toString();
+      let attachmentPayloads: Array<{ mediaType: string; mediaUrl: string; fileName: string; fileSize: number }> = [];
+      try {
+        attachmentPayloads = await Promise.all(attachments.map(async (att) => {
+          const uploaded = await uploadFileToServer(att.file);
+          return {
+            mediaType: att.type,
+            mediaUrl: uploaded.url,
+            fileName: uploaded.file.name,
+            fileSize: uploaded.file.size
+          };
+        }));
+      } catch (uploadError) {
+        console.error('Upload failed', uploadError);
+        window.alert(uploadError instanceof Error ? uploadError.message : 'Upload failed. Please try again.');
+        return;
+      }
       const payload = JSON.stringify({
         text: inputMessage,
         replyTo: replyingTo ? { id: replyingTo.message.id, senderName: replyingTo.message.senderName, text: replyingTo.text } : undefined,
-        attachments: await Promise.all(attachments.map(async (att) => {
-          return new Promise((resolve) => {
-            const reader = new FileReader();
-            reader.onloadend = () => resolve({
-              mediaType: att.type,
-              mediaUrl: reader.result, // base64 temporarily
-              fileName: att.file.name,
-              fileSize: att.file.size
-            });
-            reader.readAsDataURL(att.file);
-          });
-        }))
+        attachments: attachmentPayloads
       });
 
       let encryptedContent = payload;
@@ -668,7 +779,13 @@ export function ChatWindow({
           const dualCipher = await encryptMessagePayload(payload, senderKey, recipientPubKey);
           encryptedContent = JSON.stringify({ e2ee: true, r: dualCipher.ciphertextForRecipient, s: dualCipher.ciphertextForSender });
         } catch (e) {
-          encryptedContent = payload;
+          console.error('Dual encryption failed, falling back to single encryption:', e);
+          try {
+            const forRecipient = await encryptText(payload, recipientPubKey);
+            encryptedContent = forRecipient;
+          } catch {
+            encryptedContent = payload;
+          }
         }
       } else if (recipientPubKey && privateKey) {
         try {
@@ -749,6 +866,19 @@ export function ChatWindow({
     }
   };
 
+  useEffect(() => {
+    const handleNoteReply = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (detail && detail.replyText && detail.targetUser) {
+        const notePreview = detail.note?.text || detail.note?.emoji || 'status note';
+        const formatted = `Replying to note: "${detail.note?.emoji ? detail.note.emoji + ' ' : ''}${notePreview}"\n\n${detail.replyText}`;
+        void handleSendMessage(formatted, []);
+      }
+    };
+    window.addEventListener('space:reply-to-note', handleNoteReply);
+    return () => window.removeEventListener('space:reply-to-note', handleNoteReply);
+  }, [user, activeContext, socket]);
+
   const sendMediaMessage = async (media: {
     mediaUrl: string;
     mediaType: string;
@@ -765,13 +895,22 @@ export function ChatWindow({
 
     let recipientPubKey = '';
     if (activeContext.type === 'dms' && activeContext.id) {
-      try {
-        const res = await fetch(`${API_BASE}/api/auth/user/${activeContext.id}/public-key`, {
-          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-        });
-        const data = await res.json();
-        if (data.ok) recipientPubKey = data.publicKey;
-      } catch (e) { console.error(e) }
+      if (activeContext.id === user?.userId) {
+        recipientPubKey = user?.publicKey || getLocalPublicKey(user.userId) || '';
+      } else {
+        const cachedKey = dmRecipientKeyCacheRef.current.get(activeContext.id);
+        if (cachedKey) recipientPubKey = cachedKey;
+        try {
+          const res = await fetch(`${API_BASE}/api/auth/user/${activeContext.id}/public-key`, {
+            headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+          });
+          const data = await res.json();
+          if (data.ok && data.publicKey) {
+            recipientPubKey = data.publicKey;
+            dmRecipientKeyCacheRef.current.set(activeContext.id, data.publicKey);
+          }
+        } catch (e) { console.error(e) }
+      }
     }
 
     let encryptedContent = payload;
@@ -890,16 +1029,39 @@ export function ChatWindow({
   // Actions
   const handleEditMessage = useCallback(async (message: Message, newText: string) => {
     try {
-      if (activeContext.type !== 'dms') return;
-      // Get recipient public key
-      const res = await fetch(`${API_BASE}/api/auth/user/${activeContext.id}/public-key`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-      });
-      const data = await res.json();
-      if (!data.ok) return;
+      if (activeContext.type !== 'dms' || !activeContext.id) return;
+      let recipientPubKey = '';
+      if (activeContext.id === user?.userId) {
+        recipientPubKey = user?.publicKey || getLocalPublicKey(user.userId) || '';
+      } else {
+        const cachedKey = dmRecipientKeyCacheRef.current.get(activeContext.id);
+        if (cachedKey) recipientPubKey = cachedKey;
+        try {
+          const res = await fetch(`${API_BASE}/api/auth/user/${activeContext.id}/public-key`, {
+            headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+          });
+          const data = await res.json();
+          if (data.ok && data.publicKey) {
+            recipientPubKey = data.publicKey;
+            dmRecipientKeyCacheRef.current.set(activeContext.id, data.publicKey);
+          }
+        } catch (e) { console.error(e); }
+      }
+      if (!recipientPubKey) return;
 
       const payload = JSON.stringify({ text: newText });
-      const encryptedContent = await encryptText(payload, data.publicKey);
+      let encryptedContent = '';
+      const senderKey = user?.publicKey || (user?.userId ? getLocalPublicKey(user.userId) : null);
+      if (senderKey && privateKey) {
+        try {
+          const dualCipher = await encryptMessagePayload(payload, senderKey, recipientPubKey);
+          encryptedContent = JSON.stringify({ e2ee: true, r: dualCipher.ciphertextForRecipient, s: dualCipher.ciphertextForSender });
+        } catch {
+          encryptedContent = await encryptText(payload, recipientPubKey);
+        }
+      } else {
+        encryptedContent = await encryptText(payload, recipientPubKey);
+      }
       
       const updateRes = await fetch(`${API_BASE}/api/messages/${message.id}`, {
         method: 'PUT',
@@ -911,7 +1073,7 @@ export function ChatWindow({
         saveSentMessageToDB(user.userId, message.id, payload);
       }
     } catch (e) { console.error(e); }
-  }, [activeContext, user]);
+  }, [activeContext, user, privateKey]);
 
   const handleDeleteConfirm = useCallback(async (forEveryone: boolean, targetMsg?: Message) => {
     const msg = targetMsg || deleteMessage;
@@ -1152,8 +1314,74 @@ export function ChatWindow({
   const isOneTimeMessage = isDms && !isSavedMessages && activeContext.id && 
     localStorage.getItem(`oneTimeMessage_${activeContext.id}`) === 'true';
 
+  const savedStars = savedItems.filter(item => item.kind === 'star');
+  const savedPins = savedItems.filter(item => item.kind === 'pin');
+
+  const togglePrivatePin = async (message: Message, text: string) => {
+    const existing = privatePinnedIds.has(message.id);
+    try {
+      if (existing) {
+        await removeSavedMessage(message.id, 'pin');
+        setPrivatePinnedIds(previous => {
+          const next = new Set(previous);
+          next.delete(message.id);
+          return next;
+        });
+      } else {
+        await saveMessage('pin', { messageId: message.id, preview: text, roomLabel: savedRoomLabel });
+        setPrivatePinnedIds(previous => new Set(previous).add(message.id));
+      }
+      void refreshSavedMessages();
+    } catch (caught) {
+      console.error('Could not update private pin', caught);
+    }
+  };
+
+  const toggleStarMessage = async (message: Message, text: string) => {
+    const existing = starredIds.has(message.id);
+    try {
+      if (existing) {
+        await removeSavedMessage(message.id, 'star');
+        setStarredIds(previous => {
+          const next = new Set(previous);
+          next.delete(message.id);
+          return next;
+        });
+        setSavedItems(previous => previous.filter(item => !(item.messageId === message.id && item.kind === 'star')));
+      } else {
+        await saveMessage('star', { messageId: message.id, preview: text, roomLabel: savedRoomLabel });
+        setStarredIds(previous => new Set(previous).add(message.id));
+      }
+      void refreshSavedMessages();
+    } catch (caught) {
+      console.error('Could not update star', caught);
+    }
+  };
+
+  const jumpToSavedMessage = async (messageId: string) => {
+    setPinsPanelOpen(false);
+    setStarsPanelOpen(false);
+    const scroll = () => document.getElementById(`message-${messageId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (messages.some(message => message.id === messageId)) {
+      requestAnimationFrame(scroll);
+      return;
+    }
+    if (!currentRoomId) return;
+    try {
+      const response = await fetch(`${API_BASE}/api/messages/${encodeURIComponent(currentRoomId)}?around=${encodeURIComponent(messageId)}`, {
+        headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` }
+      });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.message || 'Could not load that message.');
+      setMessages(data.messages || []);
+      setTimeout(scroll, 220);
+    } catch (caught) {
+      console.error('Could not jump to saved message', caught);
+    }
+  };
+
   return (
-    <div className="h-full w-full min-w-0 max-w-full flex flex-col bg-transparent text-[var(--text-primary)] overflow-hidden font-sans" data-chat-room={activeContext.id || 'saved-messages'}>
+    <div className="view-enter h-full w-full min-w-0 max-w-full flex flex-col bg-transparent text-[var(--text-primary)] overflow-hidden font-sans" data-chat-room={activeContext.id || 'saved-messages'}>
       {/* Chat Header */}
       <div className="min-h-16 px-3 sm:px-6 flex items-center justify-between border-b border-[var(--app-border)] bg-[var(--app-panel)] shrink-0 z-20">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 overflow-hidden">
@@ -1247,6 +1475,28 @@ export function ChatWindow({
               {isConversationMuted ? <BellOff className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
             </button>
           )}
+          {activeContext.id && (
+            <button
+              type="button"
+              onClick={() => setPinsPanelOpen(true)}
+              title="Private pinned messages"
+              aria-label="Open private pinned messages"
+              className="relative w-9 h-9 rounded-lg flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--app-surface-hover)] hover:text-[var(--app-accent)] transition-colors"
+            >
+              <Pin className="w-4 h-4" />
+              {savedPins.length > 0 && <span className="absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--app-accent)] px-1 text-[9px] font-black text-white">{savedPins.length > 9 ? '9+' : savedPins.length}</span>}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setStarsPanelOpen(true)}
+            title={isSavedMessages ? 'Starred messages folder' : 'Starred in this conversation'}
+            aria-label={isSavedMessages ? 'Open starred messages folder' : 'Open starred messages'}
+            className="relative w-9 h-9 rounded-lg flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--app-surface-hover)] hover:text-amber-300 transition-colors"
+          >
+            <Star className={`w-4 h-4 ${savedStars.length ? 'fill-current text-amber-300' : ''}`} />
+            {savedStars.length > 0 && <span className="absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 text-[9px] font-black text-black">{savedStars.length > 9 ? '9+' : savedStars.length}</span>}
+          </button>
           <button
             onClick={() => setShowWallpaperModal(true)}
             title="Chat wallpaper & background"
@@ -1434,6 +1684,10 @@ export function ChatWindow({
                 onReply={handleReplyMsg}
                 onEdit={handleEditMessage}
                 onImageClick={handleImageClick}
+                onPinPrivate={togglePrivatePin}
+                onStar={toggleStarMessage}
+                isPrivatePinned={privatePinnedIds.has(message.id)}
+                isStarred={starredIds.has(message.id)}
                 onReact={handleReactMessage}
                 onSaveSticker={handleSaveSticker}
                 onUnblockUser={async (targetUserId) => {
@@ -1480,18 +1734,6 @@ export function ChatWindow({
                 }}
               />
             ))}
-            {Object.keys(memoizedTypingUsers).length > 0 && (
-              <div className="px-4 py-2">
-                <div className="flex items-center gap-2 text-sm text-[var(--text-secondary)]">
-                  <div className="flex gap-1">
-                    <span className="w-2 h-2 bg-[var(--app-accent)] rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></span>
-                    <span className="w-2 h-2 bg-[var(--app-accent)] rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></span>
-                    <span className="w-2 h-2 bg-[var(--app-accent)] rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></span>
-                  </div>
-                  <span>{Object.values(memoizedTypingUsers).map(t => t.username).join(', ')} {Object.keys(memoizedTypingUsers).length === 1 ? 'is' : 'are'} typing...</span>
-                </div>
-              </div>
-            )}
             {groupSecurityMessage && groupKeyStatus !== 'ready' && activeContext.type === 'space' && (
               <div className={`mx-3 mb-3 rounded-lg border px-3 py-2 text-xs ${groupKeyStatus === 'checking' ? 'border-[var(--app-accent)]/30 bg-[var(--app-accent)]/10 text-[var(--text-primary)]' : 'border-red-500/30 bg-red-500/10 text-red-200'}`} role="status" aria-live="polite">
                 <div className="flex items-center justify-between gap-3">
@@ -1513,6 +1755,23 @@ export function ChatWindow({
             )}
             <div ref={messagesEndRef} />
       </div>
+
+      {/* Typing Indicator Bar */}
+      {Object.keys(memoizedTypingUsers).length > 0 && (
+        <div className="px-4 py-1.5 flex items-center gap-2 text-xs text-[var(--text-secondary)] bg-[var(--app-panel)] border-t border-[var(--app-border)]/50">
+          <div className="flex gap-1 items-center">
+            <span className="w-1.5 h-1.5 bg-[var(--app-accent)] rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></span>
+            <span className="w-1.5 h-1.5 bg-[var(--app-accent)] rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></span>
+            <span className="w-1.5 h-1.5 bg-[var(--app-accent)] rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></span>
+          </div>
+          <span className="font-medium truncate">
+            {Object.values(memoizedTypingUsers).map(t => t.username).slice(0, 3).join(', ')}
+            {Object.keys(memoizedTypingUsers).length > 3 ? ` and ${Object.keys(memoizedTypingUsers).length - 3} others` : ''}
+            {' '}
+            {Object.keys(memoizedTypingUsers).length === 1 ? 'is typing...' : 'are typing...'}
+          </span>
+        </div>
+      )}
 
       {/* Input Area */}
       <ChatInput
@@ -1758,9 +2017,13 @@ export function ChatWindow({
                   <button
                     type="button"
                     onClick={() => setShowUploadAudio(prev => !prev)}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-lg border border-[var(--app-accent)]/40 bg-[var(--app-accent)]/15 text-[var(--app-accent)] hover:bg-[var(--app-accent)]/25 transition-all shadow-xs cursor-pointer"
+                    className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg border transition-all shadow-xs cursor-pointer ${
+                      showUploadAudio 
+                        ? 'border-transparent bg-[var(--app-accent)] text-white hover:brightness-110' 
+                        : 'border-[var(--app-border)] bg-[var(--app-surface-hover)] text-[var(--text-primary)] hover:border-[var(--app-accent)] hover:text-[var(--app-accent)]'
+                    }`}
                   >
-                    <Upload className="w-3 h-3" />
+                    <Upload className="w-3.5 h-3.5" />
                     {showUploadAudio ? 'Close Upload' : 'Upload Sound / Ringtone'}
                   </button>
                 </div>
@@ -1771,9 +2034,9 @@ export function ChatWindow({
 
                 {/* Upload Panel */}
                 {showUploadAudio && (
-                  <div className="p-3.5 rounded-xl border border-[var(--app-accent)]/30 bg-black/30 backdrop-blur-md space-y-3 animate-in fade-in">
+                  <div className="p-3.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface-hover)] backdrop-blur-md space-y-3 animate-in fade-in">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
                         <Music className="w-3.5 h-3.5 text-[var(--app-accent)]" /> Upload Audio File
                       </span>
                       <span className="text-[10px] text-[var(--text-secondary)]">MP3, WAV, OGG, M4A</span>
@@ -1784,14 +2047,14 @@ export function ChatWindow({
                       <button
                         type="button"
                         onClick={() => setUploadAudioType('notification')}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all ${uploadAudioType === 'notification' ? 'bg-[var(--app-accent)] text-white shadow-xs' : 'bg-white/10 text-[var(--text-secondary)] hover:text-white'}`}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all border ${uploadAudioType === 'notification' ? 'bg-[var(--app-accent)] text-white border-transparent shadow-xs' : 'bg-[var(--app-surface)] text-[var(--text-secondary)] border-[var(--app-border)] hover:text-[var(--text-primary)]'}`}
                       >
                         Notification Chime
                       </button>
                       <button
                         type="button"
                         onClick={() => setUploadAudioType('ringtone')}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all ${uploadAudioType === 'ringtone' ? 'bg-[var(--app-accent)] text-white shadow-xs' : 'bg-white/10 text-[var(--text-secondary)] hover:text-white'}`}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all border ${uploadAudioType === 'ringtone' ? 'bg-[var(--app-accent)] text-white border-transparent shadow-xs' : 'bg-[var(--app-surface)] text-[var(--text-secondary)] border-[var(--app-border)] hover:text-[var(--text-primary)]'}`}
                       >
                         Call Ringtone
                       </button>
@@ -1802,7 +2065,7 @@ export function ChatWindow({
                       value={uploadAudioName}
                       onChange={e => setUploadAudioName(e.target.value)}
                       placeholder="Give it a name (e.g. My Favorite Song, Cute Chime)..."
-                      className="w-full px-3 py-1.5 rounded-lg text-xs bg-black/40 border border-[var(--app-border)] text-white focus:outline-none focus:border-[var(--app-accent)]"
+                      className="w-full px-3 py-1.5 rounded-lg text-xs bg-[var(--app-surface)] border border-[var(--app-border)] text-[var(--text-primary)] placeholder-[var(--text-secondary)]/60 focus:outline-none focus:border-[var(--app-accent)]"
                     />
 
                     <div className="flex items-center gap-2">
@@ -1816,7 +2079,7 @@ export function ChatWindow({
                       <button
                         type="button"
                         onClick={() => audioFileInputRef.current?.click()}
-                        className="flex-1 py-1.5 rounded-lg border border-[var(--app-accent)]/50 bg-[var(--app-accent)] text-white text-xs font-bold hover:brightness-110 transition-all flex items-center justify-center gap-1.5 shadow-md"
+                        className="flex-1 py-1.5 rounded-lg border border-transparent bg-[var(--app-accent)] text-white text-xs font-bold hover:brightness-110 transition-all flex items-center justify-center gap-1.5 shadow-md cursor-pointer"
                       >
                         <Upload className="w-3.5 h-3.5" /> Choose Audio File &amp; Save
                       </button>
@@ -2052,6 +2315,72 @@ export function ChatWindow({
               texture: !!result.texture
             });
           }
+        }}
+      />
+
+      <PinnedPanel
+        open={pinsPanelOpen}
+        onClose={() => setPinsPanelOpen(false)}
+        title="Private pins"
+        subtitle={chatTitle}
+        mode="pin"
+        items={savedPins.map(item => ({
+          id: item.id,
+          messageId: item.messageId,
+          preview: item.preview,
+          senderName: item.senderName,
+          timestamp: item.createdAt,
+          canRemove: true
+        }))}
+        emptyTitle="No private pins yet"
+        emptyText="Pin any message just for yourself. Nobody else can see your private pins."
+        onJump={item => void jumpToSavedMessage(item.messageId)}
+        onRemove={item => {
+          void removeSavedMessage(item.messageId, 'pin').then(() => {
+            setPrivatePinnedIds(previous => {
+              const next = new Set(previous);
+              next.delete(item.messageId);
+              return next;
+            });
+            setSavedItems(previous => previous.filter(entry => !(entry.messageId === item.messageId && entry.kind === 'pin')));
+          }).catch(caught => console.error('Could not remove private pin', caught));
+        }}
+      />
+
+      <PinnedPanel
+        open={starsPanelOpen}
+        onClose={() => setStarsPanelOpen(false)}
+        title={isSavedMessages ? 'Starred Messages' : 'Starred in this conversation'}
+        subtitle={isSavedMessages ? 'Saved Messages folder' : chatTitle}
+        mode="star"
+        items={savedStars.map(item => ({
+          id: item.id,
+          messageId: item.messageId,
+          preview: item.preview,
+          senderName: item.senderName,
+          timestamp: item.createdAt,
+          roomLabel: isSavedMessages ? item.roomLabel : undefined,
+          canRemove: true
+        }))}
+        emptyTitle={isSavedMessages ? 'Your starred folder is empty' : 'No starred messages here'}
+        emptyText="Star messages from DMs, groups, and Spaces to collect them in Saved Messages."
+        onJump={item => {
+          if (isSavedMessages && item.roomLabel) {
+            window.dispatchEvent(new CustomEvent('space:open-saved-message', { detail: savedStars.find(entry => entry.messageId === item.messageId) }));
+            setStarsPanelOpen(false);
+            return;
+          }
+          void jumpToSavedMessage(item.messageId);
+        }}
+        onRemove={item => {
+          void removeSavedMessage(item.messageId, 'star').then(() => {
+            setStarredIds(previous => {
+              const next = new Set(previous);
+              next.delete(item.messageId);
+              return next;
+            });
+            setSavedItems(previous => previous.filter(entry => !(entry.messageId === item.messageId && entry.kind === 'star')));
+          }).catch(caught => console.error('Could not remove star', caught));
         }}
       />
     </div>

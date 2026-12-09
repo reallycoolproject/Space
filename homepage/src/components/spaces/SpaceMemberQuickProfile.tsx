@@ -1,8 +1,6 @@
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AtSign, Copy, ExternalLink, MessageCircle, Plus, X, Clock, UserMinus, Ban, Edit3, ShieldAlert, Search, Check, Lock, ShieldCheck, Link2 } from 'lucide-react'
-import { RichPresenceCard } from '../connections/RichPresenceCard'
-import { ConnectionIcon, getProviderColor } from '../connections/ConnectionIcons'
 
 interface QuickProfileMember {
   userId: string
@@ -14,7 +12,13 @@ interface QuickProfileMember {
   bio?: string
   pronouns?: string
   customActivity?: string
-  activity?: any
+  note?: {
+    text?: string
+    emoji?: string
+    customEmoji?: { name: string; url: string; animated?: boolean }
+    gif?: string
+    expiresAt?: string
+  }
   connections?: any[]
   status?: 'active' | 'inactive' | 'dnd'
   accountCreatedAt?: string
@@ -190,17 +194,30 @@ export function SpaceMemberQuickProfile({
           </button>
 
           {/* Floating Y2K Frutiger Thought Bubble over Avatar */}
-          {member.customActivity && (
+          {(member.note || member.customActivity) && (
             <div 
-              className="absolute -bottom-16 left-2 px-3 py-1 rounded-2xl text-xs font-bold text-slate-900 shadow-xl pointer-events-none z-30 flex items-center gap-1.5 select-none animate-in fade-in max-w-[240px]"
+              className="absolute -bottom-20 left-2 px-3 py-1.5 rounded-2xl text-xs font-bold text-slate-900 shadow-xl pointer-events-none z-30 flex flex-col gap-1 select-none animate-in fade-in max-w-[260px]"
               style={{
                 background: 'linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(225, 245, 255, 0.92) 55%, rgba(190, 230, 255, 0.95) 100%)',
                 border: '1.5px solid rgba(255, 255, 255, 0.9)',
                 boxShadow: '0 4px 15px rgba(0, 140, 255, 0.35), inset 0 1px 1px #ffffff'
               }}
             >
-              <span className="text-xs shrink-0">💭</span>
-              <span className="truncate">{member.customActivity}</span>
+              <div className="flex items-center gap-1.5 min-w-0">
+                {member.note?.customEmoji ? (
+                  <img src={member.note.customEmoji.url} alt={member.note.customEmoji.name} className="w-4 h-4 object-contain shrink-0" />
+                ) : member.note?.emoji ? (
+                  <span className="text-sm shrink-0 leading-none">{member.note.emoji}</span>
+                ) : (
+                  <span className="text-xs shrink-0">💭</span>
+                )}
+                <span className="truncate">{member.note?.text || member.customActivity}</span>
+              </div>
+              {member.note?.gif && (
+                <div className="rounded-lg overflow-hidden max-h-36 w-full bg-slate-900/10 mt-0.5 flex items-center justify-center">
+                  <img src={member.note.gif} alt="Note GIF" className="w-full max-h-36 object-contain rounded-lg" />
+                </div>
+              )}
               <div 
                 className="absolute -bottom-1 left-4 w-2.5 h-2.5 rotate-45"
                 style={{
@@ -292,45 +309,19 @@ export function SpaceMemberQuickProfile({
 
           {member.pronouns && <p className="mt-2 text-xs font-medium text-[var(--app-accent)]">{member.pronouns}</p>}
           
-          {/* Live Rich Presence Activity */}
-          {member.activity && (
-            <div className="mt-3">
-              <RichPresenceCard activity={member.activity} />
-            </div>
-          )}
-
-          {member.customActivity && (
+          {(member.note || member.customActivity) && (
             <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--app-surface)] border border-[var(--app-border)] text-xs text-[var(--text-primary)] shadow-xs">
-              <span className="text-xs">💭</span>
-              <span className="font-semibold truncate max-w-[260px]">{member.customActivity}</span>
+              {member.note?.customEmoji ? (
+                <img src={member.note.customEmoji.url} alt={member.note.customEmoji.name} className="w-3.5 h-3.5 object-contain shrink-0" />
+              ) : member.note?.emoji ? (
+                <span className="text-xs shrink-0">{member.note.emoji}</span>
+              ) : (
+                <span className="text-xs shrink-0">💭</span>
+              )}
+              <span className="font-semibold truncate max-w-[260px]">{member.note?.text || member.customActivity}</span>
             </div>
           )}
 
-          {/* Connected Accounts Quick Bar */}
-          {member.connections && member.connections.length > 0 && (
-            <section className="mt-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3">
-              <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)] flex items-center gap-1.5">
-                <Link2 size={12} /> Connected Accounts ({member.connections.length})
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {member.connections.map((conn: any) => (
-                  <a
-                    key={conn.id || conn.provider}
-                    href={conn.profileUrl || '#'}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[var(--app-panel)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)] transition-all shadow-xs"
-                  >
-                    <div className="w-3 h-3 flex items-center justify-center" style={{ color: getProviderColor(conn.provider) }}>
-                      <ConnectionIcon provider={conn.provider} size={12} />
-                    </div>
-                    <span className="truncate max-w-[100px]">{conn.displayName || conn.username}</span>
-                    <span className="text-blue-400 text-[10px]">✓</span>
-                  </a>
-                ))}
-              </div>
-            </section>
-          )}
           {member.bio && (
             <section className="mt-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3">
               <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">About me</p>

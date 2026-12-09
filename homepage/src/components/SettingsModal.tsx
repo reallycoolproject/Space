@@ -9,7 +9,6 @@ import { ThemeStudio } from './theme/ThemeStudio'
 import { ImageCropModal, type CropResult } from './common/ImageCropModal'
 import { AvatarChooserModal } from './common/AvatarChooserModal'
 import { useThemeCustomization } from '../contexts/ThemeContext'
-import { ConnectionsSettingsTab } from './connections/ConnectionsSettingsTab'
 
 export const SPACE_GRADIENT_PRESETS = [
   { name: 'Cosmic Ocean', color1: '#0099ff', color2: '#7928ca', angle: 135 },
@@ -30,7 +29,7 @@ interface SettingsModalProps {
   onProfileUpdate?: (user: any) => void
 }
 
-type Tab = 'profile' | 'connections' | 'appearance' | 'theme-studio' | 'notifications' | 'privacy' | 'account'
+type Tab = 'profile' | 'appearance' | 'theme-studio' | 'notifications' | 'privacy' | 'account'
 type NotificationPreferences = { messages: boolean; sound: boolean; desktop: boolean; friendRequests: boolean }
 const NOTIFICATION_STORAGE_KEYS: Record<keyof NotificationPreferences, string> = {
   messages: 'messageNotifications',
@@ -545,7 +544,7 @@ const CATEGORY_LABELS = {
 
 export default function SettingsModal({ isOpen, onClose, user, token, onProfileUpdate }: SettingsModalProps) {
   const { logout, setUser, privateKey } = useAuth()
-  const { customThemes, setTheme: applySavedTheme } = useThemeCustomization()
+  const { customThemes, transitionToTheme } = useThemeCustomization()
   const [activeTab, setActiveTab] = useState<Tab>('profile')
   const [developerMode, setDeveloperMode] = useState(() => typeof window !== 'undefined' && window.localStorage.getItem('developerMode') === 'true')
   const [theme, setTheme] = useState<Theme>('frutiger-aero')
@@ -588,6 +587,51 @@ export default function SettingsModal({ isOpen, onClose, user, token, onProfileU
   const [saveSuccess, setSaveSuccess] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [copiedUserId, setCopiedUserId] = useState(false)
+  const [generatedRecoveryKey, setGeneratedRecoveryKey] = useState<string | null>(null)
+  const [recoveryKeyBusy, setRecoveryKeyBusy] = useState(false)
+  const [recoveryKeyFeedback, setRecoveryKeyFeedback] = useState<string | null>(null)
+  const [copiedRecoveryKey, setCopiedRecoveryKey] = useState(false)
+
+  const handleGenerateRecoveryKey = async () => {
+    if (!privateKey || !token) {
+      setRecoveryKeyFeedback('Your E2EE key must be unlocked before generating a recovery key.');
+      return;
+    }
+    setRecoveryKeyBusy(true);
+    setRecoveryKeyFeedback(null);
+    try {
+      const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      const bytes = window.crypto.getRandomValues(new Uint8Array(24));
+      let raw = '';
+      for (let i = 0; i < bytes.length; i++) {
+        raw += alphabet[bytes[i] % alphabet.length];
+      }
+      const formatted = raw.match(/.{1,4}/g)!.join('-');
+
+      const saltArray = window.crypto.getRandomValues(new Uint8Array(16));
+      const saltHex = Array.from(saltArray).map(b => b.toString(16).padStart(2, '0')).join('');
+      const wrappingKey = await deriveKeyFromPassword(formatted, saltHex);
+      const wrappedPrivate = await encryptPrivateKey(privateKey, wrappingKey);
+
+      const res = await fetch(`${API_BASE}/api/auth/recovery-key`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          recoveryKey: formatted,
+          recoveryEncryptedPrivateKey: wrappedPrivate,
+          recoveryKeySalt: saltHex
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.message || 'Could not save recovery key.');
+      setGeneratedRecoveryKey(formatted);
+      setRecoveryKeyFeedback('Save this key somewhere safe. You can use it to reset a forgotten password without losing encrypted chats.');
+    } catch (err) {
+      setRecoveryKeyFeedback(err instanceof Error ? err.message : 'Failed to generate recovery key.');
+    } finally {
+      setRecoveryKeyBusy(false);
+    }
+  };
 
   const handleCopyUserId = () => {
     if (user?.userId) {
@@ -790,16 +834,10 @@ export default function SettingsModal({ isOpen, onClose, user, token, onProfileU
     }
   }
 
-  // Apply theme
-  const applyTheme = (t: Theme) => {
-    const root = document.documentElement
-    const vars = THEME_VARS[t]
-    Object.entries(vars).forEach(([key, value]) => {
-      root.style.setProperty(key, value)
-    })
-    root.setAttribute('data-theme', t)
-    localStorage.setItem('theme', t)
-    localStorage.setItem('themeVersion', '2')
+  // Apply theme with an artistic radial wipe that peels the old palette away.
+  const applyTheme = (t: Theme, event?: React.MouseEvent<HTMLElement>) => {
+    const rect = event?.currentTarget?.getBoundingClientRect()
+    transitionToTheme(t, rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : undefined)
     setTheme(t)
   }
 
@@ -956,7 +994,6 @@ export default function SettingsModal({ isOpen, onClose, user, token, onProfileU
 
   const NAV_ITEMS: { id: Tab; label: string; icon: React.ReactNode }[] = [
     { id: 'profile', label: 'My Account', icon: <UserIcon className="w-4 h-4" /> },
-    { id: 'connections', label: 'Connections & Rich Presence', icon: <Link2 className="w-4 h-4" /> },
     { id: 'appearance', label: 'Themes & Appearance', icon: <Palette className="w-4 h-4" /> },
     { id: 'theme-studio', label: 'Theme Studio (Painter Upcoming)', icon: <Sparkles className="w-4 h-4" /> },
     { id: 'notifications', label: 'Notifications', icon: <Bell className="w-4 h-4" /> },
@@ -1276,25 +1313,6 @@ export default function SettingsModal({ isOpen, onClose, user, token, onProfileU
                   </motion.div>
                 )}
 
-                {/* ═══ CONNECTIONS TAB ═══ */}
-                {activeTab === 'connections' && (
-                  <motion.div
-                    key="connections"
-                    initial={{ opacity: 0, y: 8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -8 }}
-                  >
-                    <ConnectionsSettingsTab
-                      token={token || null}
-                      currentUser={user}
-                      onUserUpdated={(updatedUser) => {
-                        setUser(updatedUser);
-                        onProfileUpdate?.(updatedUser);
-                      }}
-                    />
-                  </motion.div>
-                )}
-
                 {/* ═══ APPEARANCE TAB ═══ */}
                 {activeTab === 'appearance' && (
                   <motion.div
@@ -1341,7 +1359,7 @@ export default function SettingsModal({ isOpen, onClose, user, token, onProfileU
                               return (
                                 <motion.button
                                   key={t.id}
-                                  onClick={() => applyTheme(t.id)}
+                                  onClick={event => applyTheme(t.id, event)}
                                   onHoverStart={() => setHoveredTheme(t.id)}
                                   onHoverEnd={() => setHoveredTheme(null)}
                                   initial={{ opacity: 0, y: 10 }}
@@ -1431,8 +1449,9 @@ export default function SettingsModal({ isOpen, onClose, user, token, onProfileU
                               <button
                                 key={savedTheme.id}
                                 type="button"
-                                onClick={() => {
-                                  applySavedTheme(savedTheme.id)
+                                onClick={event => {
+                                  const rect = event.currentTarget.getBoundingClientRect()
+                                  transitionToTheme(savedTheme.id, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
                                   setTheme(savedTheme.id as Theme)
                                 }}
                                 className={`rounded-xl border-2 p-3 text-left transition-all ${theme === savedTheme.id ? 'border-[var(--app-accent)] shadow-lg' : 'border-[var(--app-border)] hover:border-[var(--app-accent)]/60'}`}
@@ -1801,6 +1820,41 @@ export default function SettingsModal({ isOpen, onClose, user, token, onProfileU
                         {isChangingPassword ? 'Updating…' : 'Update Password'}
                       </button>
                     </motion.form>
+
+                    <motion.div initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.04 }} className="p-4 rounded-xl border border-[var(--app-border)] space-y-3" style={{ background: 'var(--app-surface)' }}>
+                      <div className="flex items-center gap-3">
+                        <Lock className="w-5 h-5 text-[var(--app-accent)]" />
+                        <div>
+                          <p className="font-semibold text-sm text-[var(--text-primary)]">E2EE Recovery Key</p>
+                          <p className="text-xs text-[var(--text-secondary)]">Lets you reset a forgotten password while keeping your encrypted message history.</p>
+                        </div>
+                      </div>
+                      {generatedRecoveryKey && (
+                        <div className="p-3 rounded-lg bg-[var(--app-panel)] border border-[var(--app-accent)]/40 flex items-center justify-between gap-2">
+                          <code className="text-xs font-mono font-bold text-[var(--text-primary)] select-all break-all">{generatedRecoveryKey}</code>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText(generatedRecoveryKey);
+                              setCopiedRecoveryKey(true);
+                              setTimeout(() => setCopiedRecoveryKey(false), 2000);
+                            }}
+                            className="shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-bold frutiger-btn frutiger-btn-secondary text-[var(--text-primary)]"
+                          >
+                            {copiedRecoveryKey ? 'Copied!' : 'Copy'}
+                          </button>
+                        </div>
+                      )}
+                      {recoveryKeyFeedback && <p className="text-xs text-[var(--text-secondary)]">{recoveryKeyFeedback}</p>}
+                      <button
+                        type="button"
+                        onClick={handleGenerateRecoveryKey}
+                        disabled={recoveryKeyBusy || !privateKey}
+                        className="w-full py-2.5 rounded-xl text-sm font-semibold frutiger-btn frutiger-btn-secondary text-[var(--text-primary)] hover:bg-[var(--app-surface-hover)] transition-all disabled:opacity-50"
+                      >
+                        {recoveryKeyBusy ? 'Generating…' : generatedRecoveryKey ? 'Regenerate Recovery Key' : 'Generate Recovery Key'}
+                      </button>
+                    </motion.div>
 
                     <motion.div initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.07 }} className="p-4 rounded-xl border border-[var(--app-border)]" style={{ background: 'var(--app-surface)' }}>
                       <div className="flex items-center gap-3 mb-3">

@@ -5,6 +5,7 @@ import { Socket } from 'socket.io-client';
 import { EmojiGifPicker, type Sticker } from './EmojiGifPicker';
 import { useVoiceRecorder } from '../../calls/useVoiceRecorder';
 import { VoiceRecorderBar } from './VoiceRecorderBar';
+import { FREE_UPLOAD_LIMIT_BYTES } from '../../utils/upload';
 
 const replyPreview = (text: string, limit = 120) => {
   const excerpt = Array.from(text);
@@ -100,17 +101,20 @@ export function ChatInput({
 
   // Typing indicator
   useEffect(() => {
-    if (inputMessage.length > 0 && socket && roomId) {
+    if (inputMessage.trim().length > 0 && socket && roomId) {
       if (!typingActiveRef.current) {
         socket.emit('typing:start', { roomId });
         typingActiveRef.current = true;
       }
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
       typingTimeoutRef.current = setTimeout(() => {
-        socket.emit('typing:stop', { roomId });
-        typingActiveRef.current = false;
-      }, 1000);
+        if (typingActiveRef.current && socket && roomId) {
+          socket.emit('typing:stop', { roomId });
+          typingActiveRef.current = false;
+        }
+      }, 2000);
     } else if (socket && roomId) {
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
       if (typingActiveRef.current) {
         socket.emit('typing:stop', { roomId });
         typingActiveRef.current = false;
@@ -127,6 +131,11 @@ export function ChatInput({
 
   const handleSendMessage = () => {
     if (!inputMessage.trim() && attachments.length === 0) return;
+    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+    if (typingActiveRef.current && socket && roomId) {
+      socket.emit('typing:stop', { roomId });
+      typingActiveRef.current = false;
+    }
     onSendMessage(inputMessage, attachments);
     setInputMessage('');
     setAttachments([]);
@@ -153,8 +162,15 @@ export function ChatInput({
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files) return;
+    const acceptedFiles = Array.from(files).filter(file => {
+      if (file.size > FREE_UPLOAD_LIMIT_BYTES) {
+        alert(`"${file.name}" is too large. Free uploads go up to 100 MB per file.`);
+        return false;
+      }
+      return true;
+    });
     const newAttachments: typeof attachments = [];
-    Array.from(files).forEach(file => {
+    acceptedFiles.forEach(file => {
       const type = file.type.startsWith('image/') ? 'image' 
                  : file.type.startsWith('video/') ? 'video'
                  : file.type.startsWith('audio/') ? 'audio' : 'document';
@@ -317,6 +333,13 @@ export function ChatInput({
             ref={messageInputRef}
             value={inputMessage}
             onChange={(e) => setInputMessage(e.target.value)}
+            onBlur={() => {
+              if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+              if (typingActiveRef.current && socket && roomId) {
+                socket.emit('typing:stop', { roomId });
+                typingActiveRef.current = false;
+              }
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();

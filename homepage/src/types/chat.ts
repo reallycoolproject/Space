@@ -49,7 +49,9 @@ export interface User {
   encryptedPrivateKey?: string
   online?: boolean
   status?: 'active' | 'inactive' | 'dnd'
-  note?: string
+  note?: any
+  customActivity?: string
+  connections?: any[]
   badges?: UserBadge[]
   memberNumber?: number
 }

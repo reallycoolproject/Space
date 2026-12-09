@@ -122,8 +122,8 @@ export function FloatingNote({ note, isOwnProfile, onEdit, onDelete }: FloatingN
 
             {/* GIF */}
             {note.gif && (
-              <div className="border-b border-[var(--app-border)]">
-                <img src={note.gif} alt="Note GIF" className="w-full h-48 object-cover" />
+              <div className="border-b border-[var(--app-border)] bg-black/10 flex items-center justify-center max-h-56 overflow-hidden">
+                <img src={note.gif} alt="Note GIF" className="w-full max-h-56 object-contain" />
               </div>
             )}
 
