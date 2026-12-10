@@ -18,16 +18,11 @@ on:
 
 jobs:
   build-native-apk:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Install native build helpers & Python Pillow
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libssl-dev clang lld python3-pil
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -80,10 +75,11 @@ jobs:
         env:
           INPUT_API_URL: ${{ github.event.inputs.api_url }}
         run: |
+          python3 -m pip install --quiet --break-system-packages pillow || true
           python3 - <<'PY'
           import os
           import pathlib
-          from PIL import Image, ImageOps
+          import shutil
 
           logo = pathlib.Path("homepage/public/logo.png")
           res_dir = pathlib.Path("android-native/app/src/main/res")
@@ -95,16 +91,24 @@ jobs:
               "mipmap-xxxhdpi": 192,
           }
           if logo.exists():
-              src = Image.open(logo).convert("RGBA")
-              for folder, px in sizes.items():
-                  out_dir = res_dir / folder
-                  out_dir.mkdir(parents=True, exist_ok=True)
-                  sq = ImageOps.contain(src, (px, px))
-                  canvas = Image.new("RGBA", (px, px), (16, 24, 48, 255))
-                  offset = ((px - sq.width) // 2, (px - sq.height) // 2)
-                  canvas.paste(sq, offset, sq)
-                  canvas.save(out_dir / "ic_launcher.png")
-                  canvas.save(out_dir / "ic_launcher_round.png")
+              try:
+                  from PIL import Image, ImageOps
+                  src = Image.open(logo).convert("RGBA")
+                  for folder, px in sizes.items():
+                      out_dir = res_dir / folder
+                      out_dir.mkdir(parents=True, exist_ok=True)
+                      sq = ImageOps.contain(src, (px, px))
+                      canvas = Image.new("RGBA", (px, px), (16, 24, 48, 255))
+                      offset = ((px - sq.width) // 2, (px - sq.height) // 2)
+                      canvas.paste(sq, offset, sq)
+                      canvas.save(out_dir / "ic_launcher.png")
+                      canvas.save(out_dir / "ic_launcher_round.png")
+              except Exception:
+                  for folder in sizes:
+                      out_dir = res_dir / folder
+                      out_dir.mkdir(parents=True, exist_ok=True)
+                      shutil.copy2(logo, out_dir / "ic_launcher.png")
+                      shutil.copy2(logo, out_dir / "ic_launcher_round.png")
 
           api_url = (os.environ.get("INPUT_API_URL") or "").strip().rstrip("/")
           if api_url:
