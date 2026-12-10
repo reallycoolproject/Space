@@ -63,6 +63,15 @@ export default defineConfig({
           if (id.includes('node_modules/framer-motion/')) {
             return 'vendor-motion'
           }
+          if (id.includes('node_modules/emoji-picker-react/')) {
+            return 'vendor-emoji'
+          }
+          if (id.includes('node_modules/livekit-client/') || id.includes('node_modules/@livekit/')) {
+            return 'vendor-livekit'
+          }
+          if (id.includes('node_modules/socket.io-client/') || id.includes('node_modules/engine.io-client/')) {
+            return 'vendor-socket'
+          }
         }
       }
     }

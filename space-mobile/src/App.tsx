@@ -34,15 +34,12 @@ function MobileRootView() {
 
   if (isLoading) {
     return (
-      <div
-        className="h-[100dvh] w-full flex flex-col items-center justify-center gap-4"
-        style={{ background: 'var(--app-bg, #0e1531)', color: 'var(--text-primary, #f8fafc)' }}
-      >
-        <div className="w-16 h-16 rounded-2xl overflow-hidden bg-white/10 border border-white/20 p-2 shadow-xl">
+      <div className="dashboard-shell frutiger-shell-bg h-[100dvh] w-full flex flex-col items-center justify-center gap-4">
+        <div className="w-16 h-16 rounded-2xl frutiger-card p-2 aero-shimmer shadow-xl flex items-center justify-center">
           <img src="/logo.png" alt="Space" className="w-full h-full object-contain" />
         </div>
-        <div className="flex items-center gap-2 text-sm font-bold opacity-80">
-          <span className="w-2.5 h-2.5 rounded-full bg-sky-400 animate-pulse" />
+        <div className="flex items-center gap-2 text-sm font-extrabold text-[var(--text-primary)]">
+          <span className="w-2.5 h-2.5 rounded-full bg-[var(--app-accent)] animate-pulse" />
           <span>Connecting to Space...</span>
         </div>
       </div>
@@ -55,10 +52,7 @@ function MobileRootView() {
 
   if (!user.hasCompletedOnboarding) {
     return (
-      <div
-        className="h-[100dvh] w-full flex items-center justify-center p-4 mobile-safe-top mobile-safe-bottom-bar"
-        style={{ background: 'var(--app-bg, #0e1531)' }}
-      >
+      <div className="dashboard-shell frutiger-shell-bg h-[100dvh] w-full flex items-center justify-center p-4 mobile-safe-top mobile-safe-bottom-bar">
         <OnboardingModal isOpen={true} onComplete={handleOnboardingComplete} />
       </div>
     );

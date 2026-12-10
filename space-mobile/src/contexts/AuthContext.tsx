@@ -43,6 +43,11 @@ interface AuthContextType {
   logout: () => void
   verifyToken: () => Promise<void>
   retryKeyInitialization: () => Promise<void>
+  unlockEscrowedKey: (passphrase: string) => Promise<{ ok: boolean; message: string }>
+  syncExistingKeyWithPassword: (password: string) => Promise<{ ok: boolean; message: string }>
+  exportPortableKeyBackup: () => Promise<string>
+  importPortableKeyBackup: (rawKey: string, escrowPassword?: string) => Promise<{ ok: boolean; message: string }>
+  resetAndRotateE2EEKeys: (password?: string) => Promise<{ ok: boolean; message: string }>
 }
 
 // Global singleton to prevent context dissociation across Vite HMR and chunk re-evaluations
@@ -132,9 +137,38 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         }
       }
 
-      // 3. If key is still missing or does not match server public key, generate a fresh matching pair
+      // 2b. If device already holds a valid key AND user logged in with password, ensure cloud escrow matches this password
+      if (isKeyValid && key && pubKeyPem && password) {
+        let escrowMatchesPassword = false;
+        if (userData.encryptedPrivateKey && userData.keySalt) {
+          try {
+            const existingAes = await deriveKeyFromPassword(password, userData.keySalt);
+            const testRestored = await decryptPrivateKey(userData.encryptedPrivateKey, existingAes);
+            escrowMatchesPassword = await verifyKeyPairMatch(testRestored, userData.publicKey || pubKeyPem);
+          } catch {
+            escrowMatchesPassword = false;
+          }
+        }
+        if (!escrowMatchesPassword) {
+          const saltArray = window.crypto.getRandomValues(new Uint8Array(16));
+          newKeySalt = Array.from(saltArray).map(b => b.toString(16).padStart(2, '0')).join('');
+          const aesKey = await deriveKeyFromPassword(password, newKeySalt);
+          newEncryptedPrivateKey = await encryptPrivateKey(key, aesKey);
+        }
+      }
+
+      // 3. Only auto-generate a fresh keypair when the account has NO existing publicKey on the server.
+      // Never silently overwrite another device's existing publicKey!
       if (!isKeyValid || !key) {
-        console.log('Generating fresh matching E2EE keypair for user...');
+        if (userData.publicKey) {
+          setPrivateKey(null);
+          setIsPrivateKeyReady(false);
+          setKeyInitializationError(
+            'Encrypted chats need your E2EE key synced: sign in once on your original device, or unlock/import in Settings → Privacy.'
+          );
+          return;
+        }
+        console.log('Generating initial E2EE keypair for new user...');
         const pair = await Promise.race([
           generateE2EEKeyPair(),
           timeoutPromise
@@ -146,7 +180,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         if (password) {
           const saltArray = window.crypto.getRandomValues(new Uint8Array(16));
           newKeySalt = Array.from(saltArray).map(b => b.toString(16).padStart(2, '0')).join('');
-          
+
           const aesKey = await Promise.race([
             deriveKeyFromPassword(password, newKeySalt),
             timeoutPromise
@@ -212,6 +246,129 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     setIsPrivateKeyReady(false)
     await initCipher(user, token)
   }
+
+  const unlockEscrowedKey = async (passphrase: string): Promise<{ ok: boolean; message: string }> => {
+    if (!user?.encryptedPrivateKey || !user?.keySalt || !user?.publicKey) {
+      return { ok: false, message: 'No cloud-backed E2EE key found for this account yet.' };
+    }
+    try {
+      const aesKey = await deriveKeyFromPassword(passphrase, user.keySalt);
+      const restoredKey = await decryptPrivateKey(user.encryptedPrivateKey, aesKey);
+      const matches = await verifyKeyPairMatch(restoredKey, user.publicKey);
+      if (!matches) return { ok: false, message: 'Passphrase did not unlock your account key.' };
+      await savePrivateKeyToDB(user.userId, restoredKey, user.publicKey);
+      setPrivateKey(restoredKey);
+      setIsPrivateKeyReady(true);
+      setKeyInitializationError(null);
+      return { ok: true, message: 'E2EE key unlocked and synced to this device!' };
+    } catch {
+      return { ok: false, message: 'Incorrect passphrase for backed-up key.' };
+    }
+  };
+
+  const syncExistingKeyWithPassword = async (passphrase: string): Promise<{ ok: boolean; message: string }> => {
+    if (!user || !token || !privateKey || !user.publicKey) {
+      return { ok: false, message: 'No active unlocked E2EE key on this device.' };
+    }
+    try {
+      const saltArray = window.crypto.getRandomValues(new Uint8Array(16));
+      const newKeySalt = Array.from(saltArray).map(b => b.toString(16).padStart(2, '0')).join('');
+      const aesKey = await deriveKeyFromPassword(passphrase, newKeySalt);
+      const newEncryptedPrivateKey = await encryptPrivateKey(privateKey, aesKey);
+      const response = await fetch(`${API_BASE}/api/auth/user/public-key`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ publicKey: user.publicKey, encryptedPrivateKey: newEncryptedPrivateKey, keySalt: newKeySalt })
+      });
+      const data = await response.json();
+      if (!response.ok || !data.ok) return { ok: false, message: data.message || 'Could not sync key to server.' };
+      setUser({ ...user, encryptedPrivateKey: newEncryptedPrivateKey, keySalt: newKeySalt });
+      return { ok: true, message: 'E2EE key backed up with your password. Other devices can now sync!' };
+    } catch {
+      return { ok: false, message: 'Failed to encrypt/upload backup key.' };
+    }
+  };
+
+  const exportPortableKeyBackup = async (): Promise<string> => {
+    if (!privateKey) throw new Error('No unlocked private key to export.');
+    const subtle = window.crypto.subtle;
+    const exported = await subtle.exportKey('pkcs8', privateKey);
+    const bytes = new Uint8Array(exported);
+    let binary = '';
+    for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+    return `SPACE-KEY-V1:${window.btoa(binary)}`;
+  };
+
+  const importPortableKeyBackup = async (rawKey: string, escrowPassword?: string): Promise<{ ok: boolean; message: string }> => {
+    if (!user?.userId || !user?.publicKey) return { ok: false, message: 'No account public key found.' };
+    try {
+      const cleaned = rawKey.trim().replace(/^SPACE-KEY-V1:/i, '').replace(/[\r\n\s]/g, '');
+      const binary = window.atob(cleaned);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const imported = await window.crypto.subtle.importKey(
+        'pkcs8',
+        bytes.buffer,
+        { name: 'RSA-OAEP', hash: 'SHA-256' },
+        true,
+        ['decrypt']
+      );
+      const matches = await verifyKeyPairMatch(imported, user.publicKey);
+      if (!matches) return { ok: false, message: 'That transfer key does not match this account.' };
+      await savePrivateKeyToDB(user.userId, imported, user.publicKey);
+      setPrivateKey(imported);
+      setIsPrivateKeyReady(true);
+      setKeyInitializationError(null);
+      if (escrowPassword && token) {
+        const saltArray = window.crypto.getRandomValues(new Uint8Array(16));
+        const newKeySalt = Array.from(saltArray).map(b => b.toString(16).padStart(2, '0')).join('');
+        const aesKey = await deriveKeyFromPassword(escrowPassword, newKeySalt);
+        const newEncryptedPrivateKey = await encryptPrivateKey(imported, aesKey);
+        await fetch(`${API_BASE}/api/auth/user/public-key`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ publicKey: user.publicKey, encryptedPrivateKey: newEncryptedPrivateKey, keySalt: newKeySalt })
+        }).catch(() => {});
+      }
+      return { ok: true, message: 'E2EE key imported! All past chats are unlocked.' };
+    } catch {
+      return { ok: false, message: 'Invalid transfer key format.' };
+    }
+  };
+
+  const resetAndRotateE2EEKeys = async (escrowPassword?: string): Promise<{ ok: boolean; message: string }> => {
+    if (!user || !token) return { ok: false, message: 'Sign in first.' };
+    try {
+      const pair = await generateE2EEKeyPair();
+      await savePrivateKeyToDB(user.userId, pair.privateKey, pair.publicKeyPem);
+      let newEncryptedPrivateKey = '';
+      let newKeySalt = '';
+      if (escrowPassword) {
+        const saltArray = window.crypto.getRandomValues(new Uint8Array(16));
+        newKeySalt = Array.from(saltArray).map(b => b.toString(16).padStart(2, '0')).join('');
+        const aesKey = await deriveKeyFromPassword(escrowPassword, newKeySalt);
+        newEncryptedPrivateKey = await encryptPrivateKey(pair.privateKey, aesKey);
+      }
+      const res = await fetch(`${API_BASE}/api/auth/user/public-key`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          publicKey: pair.publicKeyPem,
+          encryptedPrivateKey: newEncryptedPrivateKey || undefined,
+          keySalt: newKeySalt || undefined
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) return { ok: false, message: data.message || 'Failed to rotate keys.' };
+      setPrivateKey(pair.privateKey);
+      setUser({ ...user, publicKey: pair.publicKeyPem, encryptedPrivateKey: newEncryptedPrivateKey || user.encryptedPrivateKey, keySalt: newKeySalt || user.keySalt });
+      setIsPrivateKeyReady(true);
+      setKeyInitializationError(null);
+      return { ok: true, message: 'Fresh E2EE keys generated.' };
+    } catch {
+      return { ok: false, message: 'Key rotation failed.' };
+    }
+  };
 
   const login = (userData: User, authToken: string, password?: string) => {
     setUser(userData)
@@ -283,7 +440,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     login,
     logout,
     verifyToken,
-    retryKeyInitialization
+    retryKeyInitialization,
+    unlockEscrowedKey,
+    syncExistingKeyWithPassword,
+    exportPortableKeyBackup,
+    importPortableKeyBackup,
+    resetAndRotateE2EEKeys
   };
 
   if (typeof window !== 'undefined') {

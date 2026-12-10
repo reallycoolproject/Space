@@ -1405,6 +1405,92 @@ button, a, input, textarea {
   [data-theme="superflat-pop"] .text-white\/80 { color: #990044 !important; }
   [data-theme="superflat-pop"] .text-white\/50 { color: #ff4499 !important; }
 
+  /* Bright theme font readability across all light Frutiger & Y2K themes */
+  :is(
+    [data-theme="frutiger-aero"],
+    [data-theme="frutiger-eco"],
+    [data-theme="frutiger-aqua"],
+    [data-theme="frutiger-glacier"],
+    [data-theme="frutiger-solar"],
+    [data-theme="frutiger-technozen"],
+    [data-theme="vector-bloom"],
+    [data-theme="superflat-pop"]
+  ) [class*="text-white"] {
+    color: var(--text-primary) !important;
+  }
+
+  :is(
+    [data-theme="frutiger-aero"],
+    [data-theme="frutiger-eco"],
+    [data-theme="frutiger-aqua"],
+    [data-theme="frutiger-glacier"],
+    [data-theme="frutiger-solar"],
+    [data-theme="frutiger-technozen"],
+    [data-theme="vector-bloom"],
+    [data-theme="superflat-pop"]
+  ) :is(
+    .text-white\/30, .text-white\/40, .text-white\/45, .text-white\/50,
+    .text-white\/55, .text-white\/60, .text-white\/65, .text-white\/70
+  ) {
+    color: var(--text-secondary) !important;
+  }
+
+  /* Keep button labels crisp on solid/glossy colored buttons in bright themes */
+  :is(
+    [data-theme="frutiger-aero"],
+    [data-theme="frutiger-eco"],
+    [data-theme="frutiger-aqua"],
+    [data-theme="frutiger-glacier"],
+    [data-theme="frutiger-solar"],
+    [data-theme="frutiger-technozen"],
+    [data-theme="vector-bloom"],
+    [data-theme="superflat-pop"]
+  ) :is(
+    .frutiger-btn-primary,
+    .frutiger-btn-success,
+    .frutiger-btn-danger,
+    .aqua-button,
+    button[class*="bg-[var(--app-accent)]"],
+    button[class*="bg-emerald-500"],
+    button[class*="bg-green-500"],
+    button[class*="bg-red-500"],
+    button[class*="bg-rose-500"],
+    button[class*="bg-sky-500"],
+    button[class*="bg-blue-500"],
+    .bg-\[var\(--app-accent\)\]
+  ),
+  :is(
+    [data-theme="frutiger-aero"],
+    [data-theme="frutiger-eco"],
+    [data-theme="frutiger-aqua"],
+    [data-theme="frutiger-glacier"],
+    [data-theme="frutiger-solar"],
+    [data-theme="frutiger-technozen"],
+    [data-theme="vector-bloom"],
+    [data-theme="superflat-pop"]
+  ) :is(
+    .frutiger-btn-primary,
+    .frutiger-btn-success,
+    .frutiger-btn-danger,
+    .aqua-button,
+    button[class*="bg-[var(--app-accent)]"],
+    button[class*="bg-emerald-500"],
+    button[class*="bg-green-500"],
+    button[class*="bg-red-500"],
+    button[class*="bg-rose-500"],
+    button[class*="bg-sky-500"],
+    button[class*="bg-blue-500"],
+    .bg-\[var\(--app-accent\)\]
+  ) * {
+    color: #ffffff !important;
+  }
+
+  [data-theme="scene-queen"] :is(.frutiger-btn-primary, .aqua-button, button[class*="bg-[var(--app-accent)]"]),
+  [data-theme="scene-queen"] :is(.frutiger-btn-primary, .aqua-button, button[class*="bg-[var(--app-accent)]"]) * {
+    color: #071607 !important;
+    text-shadow: none !important;
+  }
+
   /* ============================================================
      BODY BASE STYLES
      ============================================================ */

@@ -546,7 +546,12 @@ const CATEGORY_LABELS = {
 }
 
 export default function SettingsModal({ isOpen, onClose, user, token, onProfileUpdate, initialTab }: SettingsModalProps) {
-  const { logout, setUser, privateKey } = useAuth()
+  const { logout, setUser, privateKey, keyInitializationError, unlockEscrowedKey, syncExistingKeyWithPassword, exportPortableKeyBackup, importPortableKeyBackup, resetAndRotateE2EEKeys } = useAuth()
+  const [syncPassInput, setSyncPassInput] = useState('')
+  const [transferKeyInput, setTransferKeyInput] = useState('')
+  const [exportedKeyText, setExportedKeyText] = useState('')
+  const [e2eeSyncNotice, setE2eeSyncNotice] = useState('')
+  const [e2eeSyncBusy, setE2eeSyncBusy] = useState(false)
   const { customThemes, transitionToTheme } = useThemeCustomization()
   const [activeTab, setActiveTab] = useState<Tab>(initialTab || 'profile')
   useEffect(() => {
@@ -1706,6 +1711,133 @@ export default function SettingsModal({ isOpen, onClose, user, token, onProfileU
                       >
                         <span className={`absolute top-1 w-4 h-4 bg-white rounded-full shadow-sm ${readReceiptsEnabled ? 'right-1' : 'left-1'}`} />
                       </button>
+                    </div>
+
+                    <div className="p-4 rounded-xl border border-[var(--app-border)] space-y-3" style={{ background: 'var(--app-surface)' }}>
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <p className="font-semibold text-sm text-[var(--text-primary)]">Cross-Device E2EE Chat Sync</p>
+                          <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                            {privateKey
+                              ? 'Unlocked on this device. Sync your key so DMs decrypt on both web and mobile.'
+                              : keyInitializationError || 'E2EE key is locked on this device.'}
+                          </p>
+                        </div>
+                        <span className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-bold ${privateKey ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-300'}`}>
+                          {privateKey ? 'Unlocked' : 'Needs Sync'}
+                        </span>
+                      </div>
+
+                      {e2eeSyncNotice && <p className="text-xs font-semibold text-[var(--app-accent)]">{e2eeSyncNotice}</p>}
+
+                      {privateKey ? (
+                        <div className="space-y-2.5 pt-1">
+                          <div className="flex gap-2">
+                            <input
+                              type="password"
+                              value={syncPassInput}
+                              onChange={e => setSyncPassInput(e.target.value)}
+                              placeholder="Account password to back up key..."
+                              className="flex-1 matte-input px-3 py-2 rounded-lg text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={e2eeSyncBusy || !syncPassInput}
+                              onClick={async () => {
+                                setE2eeSyncBusy(true)
+                                const res = await syncExistingKeyWithPassword(syncPassInput)
+                                setE2eeSyncNotice(res.message)
+                                if (res.ok) setSyncPassInput('')
+                                setE2eeSyncBusy(false)
+                              }}
+                              className="px-3 py-2 rounded-lg text-xs font-bold frutiger-btn frutiger-btn-primary text-white disabled:opacity-50"
+                            >
+                              Sync Cloud
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const code = await exportPortableKeyBackup()
+                                setExportedKeyText(code)
+                                await navigator.clipboard?.writeText(code).catch(() => {})
+                                setE2eeSyncNotice('Transfer key copied! Paste it on your browser or phone.')
+                              }}
+                              className="px-3 py-2 rounded-lg text-xs font-bold frutiger-btn frutiger-btn-secondary text-[var(--text-primary)]"
+                            >
+                              Copy E2EE Transfer Key
+                            </button>
+                            {exportedKeyText && (
+                              <code className="block w-full p-2 rounded-lg bg-[var(--app-panel)] border border-[var(--app-border)] text-[10px] break-all select-all text-[var(--text-primary)]">
+                                {exportedKeyText}
+                              </code>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5 pt-1">
+                          <div className="flex gap-2">
+                            <input
+                              type="password"
+                              value={syncPassInput}
+                              onChange={e => setSyncPassInput(e.target.value)}
+                              placeholder="Previous/account password..."
+                              className="flex-1 matte-input px-3 py-2 rounded-lg text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={e2eeSyncBusy || !syncPassInput}
+                              onClick={async () => {
+                                setE2eeSyncBusy(true)
+                                const res = await unlockEscrowedKey(syncPassInput)
+                                setE2eeSyncNotice(res.message)
+                                setE2eeSyncBusy(false)
+                              }}
+                              className="px-3 py-2 rounded-lg text-xs font-bold frutiger-btn frutiger-btn-primary text-white disabled:opacity-50"
+                            >
+                              Unlock
+                            </button>
+                          </div>
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={transferKeyInput}
+                              onChange={e => setTransferKeyInput(e.target.value)}
+                              placeholder="Paste SPACE-KEY-V1:... from your browser"
+                              className="flex-1 matte-input px-3 py-2 rounded-lg text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={e2eeSyncBusy || !transferKeyInput.trim()}
+                              onClick={async () => {
+                                setE2eeSyncBusy(true)
+                                const res = await importPortableKeyBackup(transferKeyInput, syncPassInput || undefined)
+                                setE2eeSyncNotice(res.message)
+                                if (res.ok) setTransferKeyInput('')
+                                setE2eeSyncBusy(false)
+                              }}
+                              className="px-3 py-2 rounded-lg text-xs font-bold frutiger-btn frutiger-btn-success text-white disabled:opacity-50"
+                            >
+                              Import
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={e2eeSyncBusy}
+                            onClick={async () => {
+                              if (!window.confirm('Only reset keys if you have no access to any other logged-in device. Previous encrypted DMs cannot be decrypted after reset. Continue?')) return
+                              setE2eeSyncBusy(true)
+                              const res = await resetAndRotateE2EEKeys(syncPassInput || undefined)
+                              setE2eeSyncNotice(res.message)
+                              setE2eeSyncBusy(false)
+                            }}
+                            className="text-xs font-semibold text-red-400 underline"
+                          >
+                            Reset & Generate Brand New Keys
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     <motion.div

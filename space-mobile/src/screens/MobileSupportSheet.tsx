@@ -9,7 +9,7 @@ interface MobileSupportSheetProps {
 
 export function MobileSupportSheet({ onClose }: MobileSupportSheetProps) {
   const { user, token } = useAuth();
-  const [tab, setTab] = useState<'new' | 'mine' | 'track'>(user ? 'new' : 'new');
+  const [tab, setTab] = useState<'new' | 'mine' | 'track'>('new');
   const [category, setCategory] = useState('bug');
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
@@ -96,27 +96,24 @@ export function MobileSupportSheet({ onClose }: MobileSupportSheetProps) {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[120] flex flex-col mobile-safe-top mobile-safe-bottom-bar"
-      style={{ background: 'var(--app-bg, #0e1531)', color: 'var(--text-primary, #fff)' }}
-    >
-      <header className="h-14 px-3 border-b border-white/10 flex items-center justify-between shrink-0 bg-black/25">
+    <div className="dashboard-shell frutiger-shell-bg fixed inset-0 z-[120] flex flex-col mobile-safe-top mobile-safe-bottom-bar">
+      <header className="frutiger-glass-header h-14 px-3 border-b border-[var(--app-border)] flex items-center justify-between shrink-0">
         <button
           type="button"
           onClick={onClose}
-          className="flex items-center gap-1 px-2.5 py-2 rounded-xl text-sm font-semibold active:bg-white/10"
+          className="flex items-center gap-1 px-2.5 py-2 rounded-xl text-sm font-bold text-[var(--text-primary)]"
         >
           <ChevronLeft className="w-5 h-5" />
           <span>Back</span>
         </button>
-        <div className="flex items-center gap-2 font-bold text-base">
-          <Ticket className="w-4 h-4 text-sky-400" />
+        <div className="flex items-center gap-2 font-extrabold text-base text-[var(--text-primary)]">
+          <Ticket className="w-4 h-4 text-[var(--app-accent)]" />
           <span>Support & Tickets</span>
         </div>
         <div className="w-16" />
       </header>
 
-      <div className="flex gap-2 px-4 py-3 border-b border-white/10 shrink-0">
+      <div className="flex gap-2 px-4 py-3 border-b border-[var(--app-border)] shrink-0">
         {(['new', ...(user ? (['mine'] as const) : []), 'track'] as const).map((t) => (
           <button
             key={t}
@@ -125,10 +122,10 @@ export function MobileSupportSheet({ onClose }: MobileSupportSheetProps) {
               setTab(t);
               setStatusMsg(null);
             }}
-            className={`flex-1 py-2 rounded-full text-xs font-bold border ${
+            className={`flex-1 py-2 rounded-full text-xs font-extrabold border ${
               tab === t
-                ? 'bg-[var(--app-accent,#2962ff)] text-white border-transparent'
-                : 'bg-white/5 text-white/70 border-white/10'
+                ? 'frutiger-gloss-pill'
+                : 'frutiger-card text-[var(--text-secondary)]'
             }`}
           >
             {t === 'new' ? 'New Ticket' : t === 'mine' ? 'My Tickets' : 'Track ID'}
@@ -139,68 +136,68 @@ export function MobileSupportSheet({ onClose }: MobileSupportSheetProps) {
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         {statusMsg && (
           <div
-            className={`flex items-start gap-2 rounded-2xl p-3 text-xs border ${
+            className={`flex items-start gap-2 rounded-2xl p-3 text-xs font-semibold border ${
               statusMsg.type === 'ok'
-                ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
-                : 'bg-rose-500/15 border-rose-400/35 text-rose-200'
+                ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-500'
+                : 'bg-rose-500/15 border-rose-500/35 text-rose-500'
             }`}
           >
             {statusMsg.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
             ) : (
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             )}
             <span>{statusMsg.text}</span>
           </div>
         )}
 
         {tab === 'new' && (
-          <form onSubmit={handleSubmit} className="space-y-3.5">
+          <form onSubmit={handleSubmit} className="frutiger-card rounded-3xl p-4 space-y-3.5">
             <div>
-              <label className="block text-xs font-bold text-white/70 mb-1">Category</label>
+              <label className="block text-xs font-extrabold text-[var(--text-secondary)] mb-1">Category</label>
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                className="w-full rounded-2xl bg-white/10 border border-white/15 px-3.5 py-3 text-base text-white outline-none"
+                className="w-full rounded-2xl matte-input px-3.5 py-3 text-base"
               >
-                <option value="bug" className="text-black">Bug Report</option>
-                <option value="account" className="text-black">Account Recovery / Hacked Help</option>
-                <option value="safety" className="text-black">Trust & Safety</option>
-                <option value="feedback" className="text-black">Feature Request</option>
+                <option value="bug">Bug Report</option>
+                <option value="account">Account Recovery / Hacked Help</option>
+                <option value="safety">Trust & Safety</option>
+                <option value="feedback">Feature Request</option>
               </select>
             </div>
             <div>
-              <label className="block text-xs font-bold text-white/70 mb-1">Contact Email</label>
+              <label className="block text-xs font-extrabold text-[var(--text-secondary)] mb-1">Contact Email</label>
               <input
                 type="email"
                 value={contactEmail}
                 onChange={(e) => setContactEmail(e.target.value)}
                 placeholder="you@example.com"
-                className="w-full rounded-2xl bg-white/10 border border-white/15 px-3.5 py-3 text-base text-white placeholder:text-white/40 outline-none"
+                className="w-full rounded-2xl matte-input px-3.5 py-3 text-base"
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-white/70 mb-1">Subject</label>
+              <label className="block text-xs font-extrabold text-[var(--text-secondary)] mb-1">Subject</label>
               <input
                 type="text"
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
                 placeholder="Short summary"
-                className="w-full rounded-2xl bg-white/10 border border-white/15 px-3.5 py-3 text-base text-white placeholder:text-white/40 outline-none"
+                className="w-full rounded-2xl matte-input px-3.5 py-3 text-base"
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-white/70 mb-1">Details</label>
+              <label className="block text-xs font-extrabold text-[var(--text-secondary)] mb-1">Details</label>
               <textarea
                 rows={4}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="Describe what happened..."
-                className="w-full rounded-2xl bg-white/10 border border-white/15 px-3.5 py-3 text-base text-white placeholder:text-white/40 outline-none"
+                className="w-full rounded-2xl matte-input px-3.5 py-3 text-base"
               />
             </div>
-            <label className="flex items-center justify-center gap-2 rounded-2xl border border-dashed border-white/25 bg-white/5 py-3 px-4 text-xs font-semibold text-white/80">
-              <Upload className="w-4 h-4" />
+            <label className="flex items-center justify-center gap-2 rounded-2xl border border-dashed border-[var(--app-border)] bg-[var(--app-panel)] py-3 px-4 text-xs font-bold text-[var(--text-primary)]">
+              <Upload className="w-4 h-4 text-[var(--app-accent)]" />
               <span>{files.length > 0 ? `${files.length} screenshot(s) selected` : 'Attach screenshots (up to 5)'}</span>
               <input
                 type="file"
@@ -213,7 +210,7 @@ export function MobileSupportSheet({ onClose }: MobileSupportSheetProps) {
             <button
               type="submit"
               disabled={submitting}
-              className="w-full flex items-center justify-center gap-2 py-3.5 rounded-2xl bg-[var(--app-accent,#2962ff)] text-white font-bold text-sm active:scale-95 disabled:opacity-60"
+              className="w-full flex items-center justify-center gap-2 py-3.5 rounded-full aqua-button frutiger-gloss-pill font-extrabold text-sm disabled:opacity-60"
             >
               <Send className="w-4 h-4" />
               <span>{submitting ? 'Submitting...' : 'Submit Ticket'}</span>
@@ -224,18 +221,18 @@ export function MobileSupportSheet({ onClose }: MobileSupportSheetProps) {
         {tab === 'mine' && (
           <div className="space-y-3">
             {tickets.length === 0 ? (
-              <p className="text-center text-sm text-white/55 py-10">No tickets submitted yet.</p>
+              <p className="text-center text-sm font-semibold text-[var(--text-secondary)] py-10">No tickets submitted yet.</p>
             ) : (
               tickets.map((ticket) => (
-                <div key={ticket._id} className="rounded-2xl border border-white/10 bg-white/5 p-3.5 space-y-1.5">
+                <div key={ticket._id} className="frutiger-card rounded-2xl p-3.5 space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-sm truncate">{ticket.subject}</span>
-                    <span className="text-[11px] font-bold uppercase px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300">
+                    <span className="font-bold text-sm text-[var(--text-primary)] truncate">{ticket.subject}</span>
+                    <span className="text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-[var(--app-accent)]/15 text-[var(--app-accent)]">
                       {ticket.status || 'open'}
                     </span>
                   </div>
-                  <p className="text-xs text-white/70 line-clamp-3">{ticket.description}</p>
-                  <p className="text-[11px] text-white/45">ID: {ticket.ticketId || ticket._id}</p>
+                  <p className="text-xs text-[var(--text-secondary)] line-clamp-3">{ticket.description}</p>
+                  <p className="text-[11px] text-[var(--text-secondary)] opacity-75">ID: {ticket.ticketId || ticket._id}</p>
                 </div>
               ))
             )}
@@ -250,24 +247,24 @@ export function MobileSupportSheet({ onClose }: MobileSupportSheetProps) {
                 value={trackCode}
                 onChange={(e) => setTrackCode(e.target.value)}
                 placeholder="Enter Ticket ID"
-                className="flex-1 rounded-2xl bg-white/10 border border-white/15 px-3.5 py-3 text-base text-white placeholder:text-white/40 outline-none"
+                className="flex-1 rounded-2xl matte-input px-3.5 py-3 text-base"
               />
               <button
                 type="submit"
-                className="px-4 rounded-2xl bg-[var(--app-accent,#2962ff)] text-white font-bold flex items-center gap-1"
+                className="px-4 rounded-2xl frutiger-gloss-pill font-bold flex items-center gap-1"
               >
                 <Search className="w-4 h-4" />
               </button>
             </form>
             {trackedTicket && (
-              <div className="rounded-2xl border border-white/10 bg-white/5 p-4 space-y-2">
+              <div className="frutiger-card rounded-2xl p-4 space-y-2">
                 <div className="flex items-center justify-between">
-                  <h4 className="font-bold text-sm">{trackedTicket.subject}</h4>
-                  <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold uppercase">
+                  <h4 className="font-bold text-sm text-[var(--text-primary)]">{trackedTicket.subject}</h4>
+                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-500 font-bold uppercase">
                     {trackedTicket.status || 'open'}
                   </span>
                 </div>
-                <p className="text-xs text-white/75">{trackedTicket.description}</p>
+                <p className="text-xs text-[var(--text-secondary)]">{trackedTicket.description}</p>
               </div>
             )}
           </div>

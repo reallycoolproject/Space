@@ -1405,6 +1405,91 @@ button, a, input, textarea {
   [data-theme="superflat-pop"] .text-white\/80 { color: #990044 !important; }
   [data-theme="superflat-pop"] .text-white\/50 { color: #ff4499 !important; }
 
+  /* Bright theme font readability across all light Frutiger & Y2K themes */
+  :is(
+    [data-theme="frutiger-aero"],
+    [data-theme="frutiger-eco"],
+    [data-theme="frutiger-aqua"],
+    [data-theme="frutiger-glacier"],
+    [data-theme="frutiger-solar"],
+    [data-theme="frutiger-technozen"],
+    [data-theme="vector-bloom"],
+    [data-theme="superflat-pop"]
+  ) [class*="text-white"] {
+    color: var(--text-primary) !important;
+  }
+
+  :is(
+    [data-theme="frutiger-aero"],
+    [data-theme="frutiger-eco"],
+    [data-theme="frutiger-aqua"],
+    [data-theme="frutiger-glacier"],
+    [data-theme="frutiger-solar"],
+    [data-theme="frutiger-technozen"],
+    [data-theme="vector-bloom"],
+    [data-theme="superflat-pop"]
+  ) :is(
+    .text-white\/30, .text-white\/40, .text-white\/45, .text-white\/50,
+    .text-white\/55, .text-white\/60, .text-white\/65, .text-white\/70
+  ) {
+    color: var(--text-secondary) !important;
+  }
+
+  :is(
+    [data-theme="frutiger-aero"],
+    [data-theme="frutiger-eco"],
+    [data-theme="frutiger-aqua"],
+    [data-theme="frutiger-glacier"],
+    [data-theme="frutiger-solar"],
+    [data-theme="frutiger-technozen"],
+    [data-theme="vector-bloom"],
+    [data-theme="superflat-pop"]
+  ) :is(
+    .frutiger-btn-primary,
+    .frutiger-btn-success,
+    .frutiger-btn-danger,
+    .aqua-button,
+    button[class*="bg-[var(--app-accent)]"],
+    button[class*="bg-emerald-500"],
+    button[class*="bg-green-500"],
+    button[class*="bg-red-500"],
+    button[class*="bg-rose-500"],
+    button[class*="bg-sky-500"],
+    button[class*="bg-blue-500"],
+    .bg-\[var\(--app-accent\)\]
+  ),
+  :is(
+    [data-theme="frutiger-aero"],
+    [data-theme="frutiger-eco"],
+    [data-theme="frutiger-aqua"],
+    [data-theme="frutiger-glacier"],
+    [data-theme="frutiger-solar"],
+    [data-theme="frutiger-technozen"],
+    [data-theme="vector-bloom"],
+    [data-theme="superflat-pop"]
+  ) :is(
+    .frutiger-btn-primary,
+    .frutiger-btn-success,
+    .frutiger-btn-danger,
+    .aqua-button,
+    button[class*="bg-[var(--app-accent)]"],
+    button[class*="bg-emerald-500"],
+    button[class*="bg-green-500"],
+    button[class*="bg-red-500"],
+    button[class*="bg-rose-500"],
+    button[class*="bg-sky-500"],
+    button[class*="bg-blue-500"],
+    .bg-\[var\(--app-accent\)\]
+  ) * {
+    color: #ffffff !important;
+  }
+
+  [data-theme="scene-queen"] :is(.frutiger-btn-primary, .aqua-button, button[class*="bg-[var(--app-accent)]"]),
+  [data-theme="scene-queen"] :is(.frutiger-btn-primary, .aqua-button, button[class*="bg-[var(--app-accent)]"]) * {
+    color: #071607 !important;
+    text-shadow: none !important;
+  }
+
   /* ============================================================
      BODY BASE STYLES
      ============================================================ */
@@ -1672,4 +1757,60 @@ input, textarea, select {
 .space-settings-dialog {
   max-width: 100vw !important;
   max-height: 100dvh !important;
+}
+
+/* 2000s–2010s Frutiger Aero / Vista / Aqua Glass Surfaces for Space Mobile */
+.frutiger-shell-bg {
+  background-color: var(--app-bg);
+  background-image: var(--app-bg-pattern), var(--landing-bg, none);
+  color: var(--text-primary);
+}
+
+.frutiger-glass-header {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--app-surface) 88%, #ffffff 18%) 0%,
+    var(--app-panel) 55%,
+    color-mix(in srgb, var(--app-surface) 95%, #000000 8%) 100%
+  );
+  border-color: var(--app-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 4px 16px rgba(0, 0, 0, 0.14);
+  backdrop-filter: var(--app-panel-backdrop);
+  -webkit-backdrop-filter: var(--app-panel-backdrop);
+}
+
+.frutiger-rail-surface {
+  background-color: var(--app-panel);
+  background-image: var(--theme-rail-pattern);
+  background-size: var(--theme-rail-size, 24px 24px);
+  backdrop-filter: var(--app-panel-backdrop);
+  -webkit-backdrop-filter: var(--app-panel-backdrop);
+}
+
+.frutiger-card {
+  background-color: var(--app-surface);
+  background-image: var(--theme-tile-pattern);
+  border: 1px solid var(--app-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 4px 14px rgba(0, 0, 0, 0.12);
+  backdrop-filter: var(--app-panel-backdrop);
+  -webkit-backdrop-filter: var(--app-panel-backdrop);
+}
+
+.frutiger-gloss-pill {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--app-accent) 72%, #ffffff 28%) 0%,
+    var(--app-accent) 48%,
+    color-mix(in srgb, var(--app-accent) 78%, #000000 22%) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--app-accent) 60%, rgba(255, 255, 255, 0.5));
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), inset 0 -2px 0 rgba(0, 0, 0, 0.2), 0 3px 10px rgba(0, 0, 0, 0.18);
+}
+
+[data-theme="scene-queen"] .frutiger-gloss-pill,
+[data-theme="scene-queen"] .frutiger-gloss-pill * {
+  color: #071607 !important;
+  text-shadow: none !important;
 }

@@ -28,6 +28,7 @@ import { NikoEmbedCard, NikoActionRows } from './NikoEmbedCard'
 import { NikoSlashCommandMenu, type SlashCommandDef } from './NikoSlashCommandMenu'
 import { PinnedPanel, type PinnedPanelItem } from '../common/PinnedPanel'
 import { getChannelPins, getSavedMessages, pinToChannel, removeSavedMessage, saveMessage, unpinFromChannel, type ChannelPinItem } from '../../utils/pins'
+import { useHorizontalSwipe } from '../../hooks/useViewportAndSwipe'
 
 const PERMISSIONS = [
   ['VIEW_CHANNEL', 'View channels', 'See channels and read their conversations.'],
@@ -318,6 +319,22 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
   const [messageSearchQuery, setMessageSearchQuery] = useState('')
   const [showMembers, setShowMembers] = useState(() => typeof window !== 'undefined' && window.matchMedia('(min-width: 1280px)').matches)
   const [showChannels, setShowChannels] = useState(() => !initialChannelId)
+  const { swipeHandlers: spaceSwipeHandlers } = useHorizontalSwipe({
+    onSwipeRight: () => {
+      if (showMembers) {
+        setShowMembers(false)
+      } else if (!showChannels) {
+        setShowChannels(true)
+      }
+    },
+    onSwipeLeft: () => {
+      if (showChannels) {
+        setShowChannels(false)
+      } else if (!showMembers) {
+        setShowMembers(true)
+      }
+    }
+  })
   const [developerMode, setDeveloperMode] = useState(() => typeof window !== 'undefined' && window.localStorage.getItem('developerMode') === 'true')
   const [copyIdMenu, setCopyIdMenu] = useState<{ id: string; x: number; y: number } | null>(null)
   const [quickProfileMember, setQuickProfileMember] = useState<SpaceMember | null>(null)
@@ -2338,7 +2355,7 @@ export function SpaceView({ spaceId, initialChannelId, initialMessageId, initial
   if (!space) return <div className="flex h-full flex-1 flex-col items-center justify-center gap-3 p-6 text-center"><p className="text-[var(--text-primary)]">{error || 'This Space is not available.'}</p><button onClick={onExit} className="rounded-lg bg-[var(--app-accent)] px-4 py-2 text-white">Back to messages</button></div>
 
   return (
-    <div className="view-enter relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)]">
+    <div {...spaceSwipeHandlers} className="view-enter relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)]">
       {showChannels && <button aria-label="Close channel list" onClick={() => setShowChannels(false)} className="absolute inset-0 z-30 bg-black/50 xl:hidden" />}
       <aside className={`absolute inset-y-0 left-0 z-40 w-[82vw] max-w-[300px] shrink-0 flex-col border-r border-[var(--app-border)] bg-[var(--app-panel)] xl:relative xl:flex xl:w-[240px] ${showChannels ? 'flex' : 'hidden xl:flex'}`}>
         <div className="relative border-b border-[var(--app-border)]">

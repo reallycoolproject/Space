@@ -51,14 +51,10 @@ jobs:
           sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973"
           echo "NDK_HOME=${ANDROID_HOME}/ndk/27.0.12077973" >> "$GITHUB_ENV"
 
-      - name: Setup Rust stable with Android targets
+      - name: Setup Rust stable with ARM64 Android target
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: |
-            aarch64-linux-android
-            armv7-linux-androideabi
-            i686-linux-android
-            x86_64-linux-android
+          targets: aarch64-linux-android
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
@@ -218,18 +214,34 @@ jobs:
               )
           PY
 
-      - name: Build Space Mobile Android Debug APK
+      - name: Build and Sign Space Mobile Release APK (ARM64)
         working-directory: space-mobile
         env:
           CI: 'true'
           VITE_API_URL: ${{ github.event.inputs.api_url || vars.SPACE_API_URL || '' }}
-        run: npx tauri android build --apk --debug
+        run: |
+          npx tauri android build --apk --target aarch64
+          mkdir -p /tmp/space-sign src-tauri/gen/android/app/build/outputs/signed
+          keytool -genkeypair -v -keystore /tmp/space-sign/space-dev.keystore \
+            -alias spacekey -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass spaceandroid -keypass spaceandroid \
+            -dname "CN=Space Mobile, O=Space, C=US"
+          UNSIGNED_APK=$(find src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk" ! -name "*-unaligned.apk" | head -n 1)
+          echo "Found release APK: $UNSIGNED_APK"
+          ls -lh "$UNSIGNED_APK"
+          "${ANDROID_HOME}/build-tools/36.0.0/zipalign" -f -p 4 "$UNSIGNED_APK" /tmp/space-sign/aligned.apk
+          "${ANDROID_HOME}/build-tools/36.0.0/apksigner" sign \
+            --ks /tmp/space-sign/space-dev.keystore \
+            --ks-key-alias spacekey \
+            --ks-pass pass:spaceandroid \
+            --key-pass pass:spaceandroid \
+            --out src-tauri/gen/android/app/build/outputs/signed/Space-Mobile-arm64.apk \
+            /tmp/space-sign/aligned.apk
+          ls -lh src-tauri/gen/android/app/build/outputs/signed/Space-Mobile-arm64.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: space-android-debug-apk
-          path: |
-            space-mobile/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
-            !space-mobile/src-tauri/gen/android/app/build/outputs/apk/**/*-unaligned.apk
+          name: space-mobile-arm64-apk
+          path: space-mobile/src-tauri/gen/android/app/build/outputs/signed/Space-Mobile-arm64.apk
           if-no-files-found: error
