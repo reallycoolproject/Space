@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       api_url:
-        description: Optional backend API URL baked into the APK (leave empty for local dev / Settings override)
+        description: Optional backend API URL baked into the APK (leave empty for automatic Wi-Fi discovery / LAN default)
         required: false
         default: ''
         type: string
@@ -12,7 +12,7 @@ on:
     branches:
       - main
     paths:
-      - 'homepage/**'
+      - 'space-mobile/**'
       - 'mobile-rust/**'
       - '.github/workflows/build-android-apk.yml'
 
@@ -33,8 +33,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: homepage/package-lock.json
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -65,30 +63,37 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: homepage/src-tauri
+          workspaces: space-mobile/src-tauri
 
-      - name: Install frontend dependencies and Tauri CLI
-        working-directory: homepage
+      - name: Install mobile dependencies and Tauri CLI
+        working-directory: space-mobile
         run: |
           npm install --no-audit --no-fund
           npm install --no-save --no-audit --no-fund @tauri-apps/cli@^2
 
       - name: Generate Tauri app icons from logo
-        working-directory: homepage
+        working-directory: space-mobile
         run: npx tauri icon public/logo.png --fit contain
 
       - name: Initialize Tauri Android project
-        working-directory: homepage
+        working-directory: space-mobile
         env:
           CI: 'true'
         run: npx tauri android init
 
-      - name: Configure Android permissions, cleartext HTTP dev support, and SDK 36
-        working-directory: homepage
+      - name: Configure Android permissions, network security, mixed content, and SDK 36
+        working-directory: space-mobile
         run: |
           python3 - <<'PY'
           import pathlib
           import re
+          import shutil
+          import textwrap
+          import xml.etree.ElementTree as ET
+
+          xml_dir = pathlib.Path("src-tauri/gen/android/app/src/main/res/xml")
+          xml_dir.mkdir(parents=True, exist_ok=True)
+          shutil.copy2("src-tauri/android/network_security_config.xml", xml_dir / "network_security_config.xml")
 
           gradle_path = pathlib.Path("src-tauri/gen/android/app/build.gradle.kts")
           gradle_text = gradle_path.read_text(encoding="utf-8")
@@ -138,6 +143,13 @@ jobs:
                   1,
               )
 
+          if "android:networkSecurityConfig=" not in manifest:
+              manifest = manifest.replace(
+                  "<application",
+                  '<application\n        android:networkSecurityConfig="@xml/network_security_config"',
+                  1,
+              )
+
           if "android:enableOnBackInvokedCallback=" not in manifest:
               manifest = manifest.replace(
                   "<application",
@@ -145,11 +157,69 @@ jobs:
                   1,
               )
 
+          if "android:windowSoftInputMode=" not in manifest:
+              manifest = manifest.replace(
+                  "<activity",
+                  '<activity\n            android:windowSoftInputMode="adjustResize"',
+                  1,
+              )
+
+          ET.fromstring(manifest)
           manifest_path.write_text(manifest, encoding="utf-8")
+
+          main_activities = list(pathlib.Path("src-tauri/gen/android/app/src/main/java").rglob("MainActivity.kt"))
+          if main_activities:
+              ma_path = main_activities[0]
+              orig = ma_path.read_text(encoding="utf-8")
+              pkg_match = re.search(r"^package\s+([\w.]+)", orig, flags=re.MULTILINE)
+              pkg = pkg_match.group(1) if pkg_match else "app.space.mobile"
+              ma_path.write_text(
+                  textwrap.dedent(
+                      f"""\
+                      package {pkg}
+
+                      import android.Manifest
+                      import android.content.pm.PackageManager
+                      import android.os.Build
+                      import android.os.Bundle
+                      import android.webkit.WebSettings
+                      import android.webkit.WebView
+                      import androidx.core.app.ActivityCompat
+                      import androidx.core.content.ContextCompat
+
+                      class MainActivity : TauriActivity() {{
+                          override fun onCreate(savedInstanceState: Bundle?) {{
+                              super.onCreate(savedInstanceState)
+                              val perms = mutableListOf(
+                                  Manifest.permission.RECORD_AUDIO,
+                                  Manifest.permission.CAMERA
+                              )
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {{
+                                  perms.add(Manifest.permission.POST_NOTIFICATIONS)
+                              }}
+                              val needed = perms.filter {{
+                                  ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+                              }}
+                              if (needed.isNotEmpty()) {{
+                                  ActivityCompat.requestPermissions(this, needed.toTypedArray(), 1001)
+                              }}
+                          }}
+
+                          override fun onWebViewCreate(webView: WebView) {{
+                              super.onWebViewCreate(webView)
+                              webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                              webView.settings.mediaPlaybackRequiresUserGesture = false
+                              webView.settings.domStorageEnabled = true
+                          }}
+                      }}
+                      """
+                  ),
+                  encoding="utf-8",
+              )
           PY
 
-      - name: Build Space Android Debug APK
-        working-directory: homepage
+      - name: Build Space Mobile Android Debug APK
+        working-directory: space-mobile
         env:
           CI: 'true'
           VITE_API_URL: ${{ github.event.inputs.api_url || vars.SPACE_API_URL || '' }}
@@ -160,6 +230,6 @@ jobs:
         with:
           name: space-android-debug-apk
           path: |
-            homepage/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
-            !homepage/src-tauri/gen/android/app/build/outputs/apk/**/*-unaligned.apk
+            space-mobile/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+            !space-mobile/src-tauri/gen/android/app/build/outputs/apk/**/*-unaligned.apk
           if-no-files-found: error

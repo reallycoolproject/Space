@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default mobile capabilities for Space Mobile",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}
