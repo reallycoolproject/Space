@@ -61,6 +61,16 @@ jobs:
         with:
           workspaces: space-mobile/src-tauri
 
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('space-mobile/src-tauri/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
       - name: Install mobile dependencies and Tauri CLI
         working-directory: space-mobile
         run: |
@@ -102,6 +112,19 @@ jobs:
                   gradle_text,
               )
           gradle_path.write_text(gradle_text, encoding="utf-8")
+
+          # Route Gradle & :buildSrc through Google's Maven Central mirror first to avoid CI HTTP 429 limits
+          mirror_url = "https://maven-central.storage-download.googleapis.com/maven2/"
+          mirror_line_kts = f'maven {{ url = uri("{mirror_url}") }}'
+          mirror_line_groovy = f"maven {{ url '{mirror_url}' }}"
+          for gf in list(pathlib.Path("src-tauri/gen/android").rglob("*.gradle.kts")) + list(
+              pathlib.Path("src-tauri/gen/android").rglob("*.gradle")
+          ):
+              txt = gf.read_text(encoding="utf-8")
+              if "maven-central.storage-download.googleapis.com" not in txt and "repositories {" in txt:
+                  line = mirror_line_kts if gf.suffix == ".kts" else mirror_line_groovy
+                  txt = txt.replace("repositories {", f"repositories {{\n        {line}")
+                  gf.write_text(txt, encoding="utf-8")
 
           manifest_path = pathlib.Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
           manifest = manifest_path.read_text(encoding="utf-8")
@@ -220,7 +243,12 @@ jobs:
           CI: 'true'
           VITE_API_URL: ${{ github.event.inputs.api_url || vars.SPACE_API_URL || '' }}
         run: |
-          npx tauri android build --apk --target aarch64
+          for attempt in 1 2; do
+            npx tauri android build --apk --target aarch64 && break
+            if [ "$attempt" -eq 2 ]; then exit 1; fi
+            echo "Gradle build attempt $attempt failed, retrying in 10s..."
+            sleep 10
+          done
           mkdir -p /tmp/space-sign src-tauri/gen/android/app/build/outputs/signed
           keytool -genkeypair -v -keystore /tmp/space-sign/space-dev.keystore \
             -alias spacekey -keyalg RSA -keysize 2048 -validity 10000 \
