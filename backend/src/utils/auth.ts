@@ -24,10 +24,38 @@ export const signUserToken = (user: Omit<TokenUser, 'role'> & { role: UserRole }
     userId: user.userId,
     username: user.username,
     provider: user.provider,
-    role: user.role
+    role: user.role,
+    tokenType: 'access'
   },
   getJwtSecret(),
   { expiresIn: '7d' }
 );
 
-export const verifyUserToken = (token: string) => jwt.verify(token, getJwtSecret()) as TokenUser;
+export const signRefreshToken = (user: Omit<TokenUser, 'role'> & { role: UserRole }) => jwt.sign(
+  {
+    id: user.id,
+    userId: user.userId,
+    username: user.username,
+    provider: user.provider,
+    role: user.role,
+    tokenType: 'refresh'
+  },
+  getJwtSecret(),
+  { expiresIn: '30d' }
+);
+
+export const verifyUserToken = (token: string) => {
+  const payload = jwt.verify(token, getJwtSecret()) as TokenUser & { tokenType?: string };
+  if (payload.tokenType === 'refresh') {
+    throw new Error('Refresh token cannot be used as access token');
+  }
+  return payload as TokenUser;
+};
+
+export const verifyRefreshToken = (token: string) => {
+  const payload = jwt.verify(token, getJwtSecret()) as TokenUser & { tokenType?: string };
+  if (payload.tokenType && payload.tokenType !== 'refresh') {
+    throw new Error('Invalid refresh token type');
+  }
+  return payload as TokenUser;
+};

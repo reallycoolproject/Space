@@ -85,6 +85,7 @@ const messageSchema = new Schema<IMessage>({
   callMeta: { type: callMetaSchema, required: false }
 }, { timestamps: { createdAt: true, updatedAt: false } });
 
+messageSchema.index({ roomId: 1, createdAt: -1 });
 messageSchema.index({ roomId: 1, senderId: 1, createdAt: -1 });
 
 export const Message = mongoose.model<IMessage>('Message', messageSchema);

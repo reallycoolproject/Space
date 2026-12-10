@@ -1,8 +1,10 @@
 import helmet from 'helmet';
 // System DNS
 import express from 'express';
+import compression from 'compression';
 import mongoose from 'mongoose';
 import dotenv from 'dotenv';
+import path from 'path';
 import cors from 'cors';
 import authRoutes from './routes/auth';
 import ticketRoutes from './routes/tickets';
@@ -18,6 +20,8 @@ import { SpaceAuditLog } from './models/SpaceAuditLog';
 import { syncSpaceChannelRooms } from './utils/spacePermissions';
 
 dotenv.config();
+dotenv.config({ path: path.join(__dirname, '../.env') });
+dotenv.config({ path: path.join(process.cwd(), 'backend/.env') });
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
@@ -60,14 +64,25 @@ const authLimiter = rateLimit({
 
 const corsOriginChecker = (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
   if (!origin) return callback(null, true);
-  if (/\.vercel\.app$/.test(origin) || origin.includes('localhost') || origin.includes('trycloudflare.com') || origin.includes('192.168.')) {
+  if (
+    /\.vercel\.app$/.test(origin) ||
+    /\.trycloudflare\.com$/.test(origin) ||
+    /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$/.test(origin) ||
+    origin === 'tauri://localhost' ||
+    origin === 'http://tauri.localhost' ||
+    origin === 'https://tauri.localhost' ||
+    origin === 'capacitor://localhost'
+  ) {
     return callback(null, true);
   }
   const customOrigins = (process.env.CLIENT_ORIGIN || '').split(',').map(s => s.trim()).filter(Boolean);
-  if (customOrigins.length && customOrigins.includes(origin)) {
+  if (customOrigins.includes(origin)) {
     return callback(null, true);
   }
-  return callback(null, true);
+  if (process.env.NODE_ENV !== 'production') {
+    return callback(null, true);
+  }
+  return callback(new Error('Origin not allowed by CORS'));
 };
 
 app.use(cors({
@@ -75,8 +90,18 @@ app.use(cors({
   credentials: true
 }));
 
-app.use(express.json({ limit: '25mb' }));
-app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+// Compress responses at the origin so tunneled/remote clients download far less.
+app.use(compression({
+  threshold: 1024,
+  level: 6,
+  filter: (req: any, res: any) => {
+    if (req.headers['x-no-compression']) return false;
+    return compression.filter(req, res);
+  }
+}));
+
+app.use(express.json({ limit: '150mb' }));
+app.use(express.urlencoded({ extended: true, limit: '150mb' }));
 
 // Apply NoSQL Sanitizer globally
 app.use((req: any, res: any, next: any) => {
@@ -91,7 +116,6 @@ app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/signup', authLimiter);
 
 import fs from 'fs';
-import path from 'path';
 const uploadsDir = path.join(__dirname, '../uploads');
 if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
 const ticketsUploadsDir = path.join(uploadsDir, 'tickets');
@@ -122,6 +146,8 @@ import reportsRoutes from './routes/reports';
 app.use('/api/v1', reportsRoutes);
 import { router as connectionsRoutes } from './routes/connections';
 app.use('/api/connections', connectionsRoutes);
+import pinsRoutes from './routes/pins';
+app.use('/api/pins', pinsRoutes);
 
 import { randomUUID } from 'crypto';
 import requireAuth from './middleware/auth';
@@ -136,7 +162,7 @@ app.post('/api/upload', requireAuth, (req: any, res: any) => {
     const base64Data = file.replace(/^data:([A-Za-z-+/]+);base64,/, '');
     const safeExt = typeof ext === 'string' && /^[a-z0-9]{1,8}$/i.test(ext) ? ext.toLowerCase() : 'bin';
     const decodedSize = Buffer.byteLength(base64Data, 'base64');
-    if (decodedSize > 20 * 1024 * 1024) return res.status(413).json({ ok: false, message: 'File exceeds the 20MB limit' });
+    if (decodedSize > 100 * 1024 * 1024) return res.status(413).json({ ok: false, message: 'File exceeds the 100MB limit' });
     const fileName = `${randomUUID()}.${safeExt}`;
     const filePath = path.join(uploadsDir, fileName);
     
@@ -159,9 +185,18 @@ app.get('/api/health', (_req: any, res: any) => {
 
 // Serve frontend
 const frontendPath = path.join(__dirname, '../../homepage/dist');
-app.use(express.static(frontendPath));
+app.use(express.static(frontendPath, {
+  setHeaders: (res: any, servedPath: string) => {
+    if (servedPath.includes(`${path.sep}assets${path.sep}`)) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    } else if (servedPath.endsWith('index.html')) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  }
+}));
 
 app.get('*', (req: any, res: any) => {
+  res.setHeader('Cache-Control', 'no-cache');
   res.sendFile(path.join(frontendPath, 'index.html'));
 });
 
@@ -178,12 +213,16 @@ const io = new IOServer(httpServer, {
 app.set('io', io);
 
 io.use((socket, next) => {
-  const token = socket.handshake.auth?.token || socket.handshake.headers?.authorization?.replace(/^Bearer\s/, '');
-  if (!token) return next(new Error('Authentication error: No token'));
+  const authHeader = socket.handshake.headers?.authorization;
+  const queryToken = typeof socket.handshake.query?.token === 'string' ? socket.handshake.query.token : undefined;
+  const rawToken =
+    socket.handshake.auth?.token ||
+    (typeof authHeader === 'string' ? authHeader.replace(/^Bearer\s+/i, '').trim() : undefined) ||
+    queryToken;
+  if (!rawToken) return next(new Error('Authentication error: No token'));
   try {
-    const payload = verifyUserToken(token) as any;
-    // attach basic user info to socket
-    (socket as any).user = { id: payload.sub, userId: payload.userId, username: payload.username, role: payload.role || 'user' };
+    const payload = verifyUserToken(String(rawToken)) as any;
+    (socket as any).user = { id: payload.id || payload.sub, userId: payload.userId, username: payload.username, role: payload.role || 'user' };
     return next();
   } catch (err) {
     return next(new Error('Authentication error: Invalid token'));
@@ -197,7 +236,7 @@ import { canAccessSpaceRoom, parseSpaceRoomId } from './utils/spacePermissions';
 import { registerCallSocketHandlers } from './calls/socketHandlers';
 import { startTurnServer } from './calls/turnServer';
 
-const canAccessRoom = async (userId: string, roomId: string, permission: 'VIEW_CHANNEL' | 'SEND_MESSAGES' = 'VIEW_CHANNEL') => {
+const canAccessRoom = async (userId: string, roomId: string, permission: any = 'VIEW_CHANNEL') => {
   if (parseSpaceRoomId(roomId)) return canAccessSpaceRoom(userId, roomId, permission);
   if (roomId.length === 24 && /^[0-9a-fA-F]{24}$/.test(roomId)) {
     const group = await GroupChat.findById(roomId).select('members.userId');
@@ -232,6 +271,11 @@ io.on('connection', (socket) => {
   
   if (user?.userId) {
     socket.join(user.userId);
+    User.findOne({ userId: user.userId }).select('status').lean().then((dbUser: any) => {
+      if (dbUser && dbUser.status !== 'offline') {
+        socket.broadcast.emit('user:status', { userId: user.userId, online: true, status: dbUser.status || 'active' });
+      }
+    }).catch(() => {});
   }
 
   socket.emit('welcome', { message: 'Welcome to Space', user });
@@ -259,6 +303,9 @@ io.on('connection', (socket) => {
       console.log('Message send from', user?.userId, 'to room:', roomId, 'content:', content?.substring(0, 50));
       if (!roomId || !content) return;
       if (!isEncryptedEnvelope(content) || !user?.userId) return;
+
+      // Stop typing indicator immediately when message is sent
+      socket.to(roomId).emit('typing:indicator', { userId: user.userId, username: user.username, isTyping: false });
 
       const participantIds = roomId.split('_');
       if (participantIds.length === 2 && participantIds.includes(user.userId)) {
@@ -430,7 +477,9 @@ const connectWithRetry = async (retries = 5, delay = 2500) => {
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
       await mongoose.connect(process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/space', {
-        serverSelectionTimeoutMS: 15000
+        serverSelectionTimeoutMS: 15000,
+        maxPoolSize: 20,
+        minPoolSize: 5
       });
       console.log('MongoDB connected');
       return;

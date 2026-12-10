@@ -74,8 +74,21 @@ export interface IUser extends Document {
   nicknames?: { userId: string; nickname: string }[];
   hasCompletedOnboarding: boolean;
   isBanned: boolean;
+  breachedPasswordAcknowledged?: boolean;
+  breachedPasswordCount?: number;
+  recoveryKeyHash?: string;
+  recoveryEncryptedPrivateKey?: string;
+  recoveryKeySalt?: string;
   note?: {
     text: string;
+    emoji?: string;
+    customEmoji?: {
+      name: string;
+      url: string;
+      animated?: boolean;
+      spaceId?: string;
+      spaceName?: string;
+    };
     song?: {
       id: string;
       name: string;
@@ -89,8 +102,23 @@ export interface IUser extends Document {
       external_urls: { spotify: string };
     };
     gif?: string;
-    duration: '1day' | '3days' | '1week' | 'manual';
+    duration: '1hour' | '4hours' | '1day' | 'manual' | 'custom';
+    customDurationMinutes?: number;
+    createdAt?: Date;
     expiresAt?: Date;
+    reactions?: {
+      userId: string;
+      username: string;
+      displayName?: string;
+      avatar?: string;
+      emoji?: string;
+      customEmoji?: {
+        name: string;
+        url: string;
+        animated?: boolean;
+      };
+      createdAt?: Date;
+    }[];
   };
   themeGradient?: {
     color1: string;
@@ -149,6 +177,14 @@ const userSchema = new Schema<IUser>({
   note: {
     type: {
       text: String,
+      emoji: String,
+      customEmoji: {
+        name: String,
+        url: String,
+        animated: Boolean,
+        spaceId: String,
+        spaceName: String
+      },
       song: {
         id: String,
         name: String,
@@ -162,8 +198,23 @@ const userSchema = new Schema<IUser>({
         external_urls: { spotify: String }
       },
       gif: String,
-      duration: { type: String, enum: ['1day', '3days', '1week', 'manual'] },
-      expiresAt: Date
+      duration: { type: String, enum: ['1hour', '4hours', '1day', 'manual', 'custom'] },
+      customDurationMinutes: Number,
+      createdAt: Date,
+      expiresAt: Date,
+      reactions: [{
+        userId: String,
+        username: String,
+        displayName: String,
+        avatar: String,
+        emoji: String,
+        customEmoji: {
+          name: String,
+          url: String,
+          animated: Boolean
+        },
+        createdAt: { type: Date, default: Date.now }
+      }]
     }
   },
   status: { type: String, enum: ['active', 'inactive', 'dnd'], default: 'active' },
@@ -206,6 +257,11 @@ const userSchema = new Schema<IUser>({
     syncStatus: { type: String, enum: ['active', 'paused'], default: 'active' },
     updatedAt: { type: Date, default: Date.now }
   },
+  breachedPasswordAcknowledged: { type: Boolean, default: false },
+  breachedPasswordCount: { type: Number, default: 0 },
+  recoveryKeyHash: { type: String },
+  recoveryEncryptedPrivateKey: { type: String },
+  recoveryKeySalt: { type: String },
   allowOneTimeMessages: { type: Boolean, default: true }, // Privacy setting to enable/disable one-time messages
   allowGroupAdds: { type: Boolean, default: true },
   groupAddExceptions: { type: [String], default: [] },
@@ -214,5 +270,9 @@ const userSchema = new Schema<IUser>({
   oneTimeMessageRejectedUsers: { type: [String], default: [] }, // Users who rejected one-time messages (permanent block)
   oneTimeMessageAcceptedUsers: { type: [String], default: [] } // Users who accepted one-time messages (can chat while unfriended)
 }, { timestamps: true });
+
+userSchema.index({ email: 1 });
+userSchema.index({ blockedUsers: 1 });
+userSchema.index({ contacts: 1 });
 
 export const User = mongoose.model<IUser>('User', userSchema);

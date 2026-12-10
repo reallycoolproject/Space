@@ -16,4 +16,6 @@ const credentialSchema = new Schema<IAuthCredential>({
   googleTokenHash: { type: String }
 }, { timestamps: true });
 
+credentialSchema.index({ userId: 1, provider: 1 });
+
 export const AuthCredential = mongoose.model<IAuthCredential>('AuthCredential', credentialSchema);

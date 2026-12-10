@@ -124,8 +124,12 @@ router.post('/', requireAuth, async (req: any, res: any) => {
       const parsed = parsedSpaceRoom!;
       const space = await Space.findById(parsed.spaceId);
       const channel = space && getSpaceChannel(space, parsed.channelId);
-      if (!space || !channel || !getSpaceMember(space, req.user.userId)) return res.status(403).json({ ok: false, message: 'You do not have access to this channel.' });
-      const canMentionEveryone = hasSpacePermission(space, req.user.userId, 'MENTION_EVERYONE', channel);
+      if (!space || !channel) return res.status(404).json({ ok: false, message: 'Channel or Space not found.' });
+      const isOwner = String(space.ownerId) === String(req.user.userId);
+      if (!isOwner && !getSpaceMember(space, req.user.userId)) {
+        return res.status(403).json({ ok: false, message: 'You do not have access to this channel.' });
+      }
+      const canMentionEveryone = isOwner || hasSpacePermission(space, req.user.userId, 'MENTION_EVERYONE', channel);
       if ((req.body.mentionEveryone || req.body.mentionHere) && !canMentionEveryone) return res.status(403).json({ ok: false, message: 'You cannot mention everyone or here in this channel.' });
       if (Array.isArray(req.body.mentions)) {
         const validMentions = req.body.mentions.filter((id: unknown): id is string =>
@@ -307,6 +311,7 @@ router.post('/', requireAuth, async (req: any, res: any) => {
       if (io) {
         console.log('Broadcasting message to room:', roomId);
         io.to(roomId).emit('message:receive', { id: m._id, roomId: m.roomId, senderId: m.senderId, senderName: m.senderName, content: m.content, timestamp: m.createdAt, clientMsgId: m.clientMsgId, replyTo: m.replyTo, mentions: m.mentions, reactions: m.reactions, edited: m.edited, deliveredTo: m.deliveredTo, readBy: m.readBy });
+        io.to(roomId).emit('typing:indicator', { userId: req.user.userId, username: req.user.username, isTyping: false });
         if (!(roomId.length === 24 && /^[0-9a-fA-F]{24}$/.test(roomId))) {
           roomId.split('_').forEach(participantId => {
             io.to(participantId).emit('conversation:message', { roomId, timestamp: m.createdAt });
@@ -391,7 +396,22 @@ router.put('/:id', requireAuth, async (req: any, res: any) => {
     await m.save();
 
     const io = (req.app.get('io')) as any;
-    if (io) io.to(m.roomId).emit('message:edited', { id: m._id, content: m.content, edited: m.edited, editedAt: m.editedAt });
+    if (io) {
+      const editPayload = {
+        id: String(m._id),
+        roomId: m.roomId,
+        content: m.content,
+        edited: m.edited,
+        editedAt: m.editedAt
+      };
+      io.to(m.roomId).emit('message:edited', editPayload);
+      if (!(m.roomId.length === 24 && /^[0-9a-fA-F]{24}$/.test(m.roomId))) {
+        m.roomId.split('_').forEach(participantId => {
+          io.to(participantId).emit('message:edited', editPayload);
+          io.to(participantId).emit('conversation:message', { roomId: m.roomId, timestamp: m.editedAt || m.createdAt });
+        });
+      }
+    }
 
     return res.status(200).json({ ok: true });
   } catch (err) {
@@ -463,7 +483,7 @@ router.delete('/:id', requireAuth, async (req: any, res: any) => {
 
 // POST /api/messages/translate
 const supportedTranslationLanguages = new Set([
-  'en', 'es', 'fr', 'de', 'it', 'pt', 'ru', 'ja', 'ko', 'zh', 'ar', 'hi'
+  'en', 'es', 'fr', 'de', 'it', 'pt', 'ru', 'ja', 'ko', 'zh', 'ar', 'hi', 'tr', 'nl', 'pl', 'sv', 'el', 'he', 'id', 'th', 'vi', 'uk'
 ]);
 
 router.post('/translate', requireAuth, async (req: any, res: any) => {
@@ -475,31 +495,63 @@ router.post('/translate', requireAuth, async (req: any, res: any) => {
     return res.status(400).json({ ok: false, message: 'Choose a supported translation language.' });
   }
 
-  const chunks: string[] = [];
-  let remaining = text;
-  while (remaining.length > 450) {
-    let splitAt = remaining.lastIndexOf(' ', 450);
-    if (splitAt < 1) splitAt = 450;
-    chunks.push(remaining.slice(0, splitAt));
-    remaining = remaining.slice(splitAt).trimStart();
-  }
-  if (remaining) chunks.push(remaining);
-
-  const decodeEntities = (value: string) => value
-    .replace(/&amp;/gi, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#0?39;|&apos;/gi, "'")
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>');
-
+  // 1. Primary: Google Translate GTX API (Fast, accurate, detects source language, no rate-limit banners)
   try {
+    const googleUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(text)}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6000);
+    try {
+      const gRes = await fetch(googleUrl, {
+        signal: controller.signal,
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
+      });
+      if (gRes.ok) {
+        const gData = await gRes.json() as any;
+        if (Array.isArray(gData) && Array.isArray(gData[0])) {
+          const translatedText = gData[0].map((s: any) => s[0]).filter(Boolean).join('');
+          const detectedSourceLanguage = typeof gData[2] === 'string' ? gData[2] : '';
+          if (translatedText.trim()) {
+            return res.status(200).json({
+              ok: true,
+              translatedText,
+              detectedSourceLanguage
+            });
+          }
+        }
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
+  } catch (gErr) {
+    console.warn('Google Translate primary failed, trying fallback...', gErr);
+  }
+
+  // 2. Secondary Fallback: MyMemory API
+  try {
+    const chunks: string[] = [];
+    let remaining = text;
+    while (remaining.length > 450) {
+      let splitAt = remaining.lastIndexOf(' ', 450);
+      if (splitAt < 1) splitAt = 450;
+      chunks.push(remaining.slice(0, splitAt));
+      remaining = remaining.slice(splitAt).trimStart();
+    }
+    if (remaining) chunks.push(remaining);
+
+    const decodeEntities = (value: string) => value
+      .replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#0?39;|&apos;/gi, "'")
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>');
+
     const translatedChunks: string[] = [];
     for (const chunk of chunks) {
       const url = new URL('https://api.mymemory.translated.net/get');
       url.searchParams.set('q', chunk);
       url.searchParams.set('langpair', `Autodetect|${targetLang}`);
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 12000);
+      const timeout = setTimeout(() => controller.abort(), 8000);
       let response: Response;
       try {
         response = await fetch(url, { signal: controller.signal });

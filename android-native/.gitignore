@@ -1,0 +1,6 @@
+build/
+.gradle/
+src/main/jniLibs/
+src/main/java/uniffi/
+*.iml
+local.properties

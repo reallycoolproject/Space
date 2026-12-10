@@ -940,13 +940,14 @@ router.post('/:id/niko/slash-command', requireAuth, async (req: any, res: any) =
         return User.findOne({ userId: req.user.userId }).select('userId username displayName avatar banner');
       }
       const clean = targetQuery.trim().replace(/^<@!?([a-zA-Z0-9_-]+)>$/, '$1').replace(/^@/, '');
+      const escapedClean = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const member = space.members.find((m: any) => m.userId === clean || m.nickname?.toLowerCase() === clean.toLowerCase());
       const queryId = member ? member.userId : clean;
       return User.findOne({
         $or: [
           { userId: queryId },
-          { username: new RegExp(`^${clean}$`, 'i') },
-          { displayName: new RegExp(`^${clean}$`, 'i') }
+          { username: new RegExp(`^${escapedClean}$`, 'i') },
+          { displayName: new RegExp(`^${escapedClean}$`, 'i') }
         ]
       }).select('userId username displayName avatar banner');
     };

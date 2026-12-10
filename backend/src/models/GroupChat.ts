@@ -36,4 +36,6 @@ const groupChatSchema = new Schema<IGroupChat>({
   createdBy: { type: String, required: true }
 }, { timestamps: true });
 
+groupChatSchema.index({ 'members.userId': 1 });
+
 export const GroupChat = mongoose.model<IGroupChat>('GroupChat', groupChatSchema);

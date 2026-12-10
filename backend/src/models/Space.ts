@@ -28,7 +28,9 @@ export const SPACE_PERMISSIONS = {
   CREATE_EVENTS: 1 << 24,
   MANAGE_EVENTS: 1 << 25,
   MANAGE_WEBHOOKS: 1 << 26,
-  MODERATE_MEMBERS: 1 << 27
+  MODERATE_MEMBERS: 1 << 27,
+  USE_EXTERNAL_EMOJIS: 1 << 28,
+  SEND_STICKERS: 1 << 29
 } as const;
 
 export type SpacePermission = keyof typeof SPACE_PERMISSIONS;
@@ -263,5 +265,7 @@ const spaceSchema = new Schema<ISpace>({
   systemChannelId: { type: String, default: '' },
   rulesChannelId: { type: String, default: '' }
 }, { timestamps: true });
+
+spaceSchema.index({ 'members.userId': 1 });
 
 export const Space = mongoose.model<ISpace>('Space', spaceSchema);

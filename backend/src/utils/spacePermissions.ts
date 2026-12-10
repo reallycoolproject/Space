@@ -33,16 +33,33 @@ export const getCategoryAncestors = (space: ISpace, categoryId: string) => {
 };
 
 export const getSpacePermissions = (space: ISpace, userId: string, channel?: ISpaceChannel) => {
+  if (String(space.ownerId) === String(userId)) {
+    return Object.values(SPACE_PERMISSIONS).reduce((all, bit) => all | bit, 0);
+  }
+
   const member = getSpaceMember(space, userId);
   if (!member) return 0;
 
-  if (space.ownerId === userId) return Object.values(SPACE_PERMISSIONS).reduce((all, bit) => all | bit, 0);
+  const everyoneRole = (space.roles || []).find(role => role.id === 'everyone');
+  const defaultBasePermissions = 
+    SPACE_PERMISSIONS.VIEW_CHANNEL | 
+    SPACE_PERMISSIONS.SEND_MESSAGES | 
+    SPACE_PERMISSIONS.READ_MESSAGE_HISTORY | 
+    SPACE_PERMISSIONS.ADD_REACTIONS | 
+    SPACE_PERMISSIONS.ATTACH_FILES | 
+    SPACE_PERMISSIONS.EMBED_LINKS | 
+    SPACE_PERMISSIONS.CONNECT | 
+    SPACE_PERMISSIONS.SPEAK | 
+    SPACE_PERMISSIONS.CHANGE_NICKNAME | 
+    SPACE_PERMISSIONS.CREATE_PUBLIC_THREADS | 
+    SPACE_PERMISSIONS.SEND_MESSAGES_IN_THREADS |
+    SPACE_PERMISSIONS.USE_EXTERNAL_EMOJIS |
+    SPACE_PERMISSIONS.SEND_STICKERS;
 
-  const everyoneRole = space.roles.find(role => role.id === 'everyone');
-  let permissions = everyoneRole?.permissions || 0;
+  let permissions = everyoneRole ? everyoneRole.permissions : defaultBasePermissions;
   const activeRoleIds = getActiveSpaceRoleIds(space, userId);
   for (const roleId of activeRoleIds) {
-    const role = space.roles.find(item => item.id === roleId);
+    const role = (space.roles || []).find(item => item.id === roleId);
     if (role) permissions |= role.permissions;
   }
 
@@ -86,8 +103,16 @@ export const canReadSpaceChannel = (space: ISpace, userId: string, channel: ISpa
   hasSpacePermission(space, userId, 'VIEW_CHANNEL', channel);
 
 export const parseSpaceRoomId = (roomId: string) => {
-  const match = /^space:([0-9a-fA-F]{24}):([a-zA-Z0-9-]{1,64})(?::([a-zA-Z0-9-]{1,64}))?$/.exec(roomId);
-  return match ? { spaceId: match[1], channelId: match[2], threadId: match[3] } : null;
+  if (typeof roomId !== 'string' || !roomId.startsWith('space:')) return null;
+  const parts = roomId.split(':');
+  if (parts.length >= 3 && parts[0] === 'space' && /^[0-9a-fA-F]{24}$/.test(parts[1]) && parts[2]) {
+    return {
+      spaceId: parts[1],
+      channelId: parts[2],
+      threadId: parts[3] || undefined
+    };
+  }
+  return null;
 };
 
 export const canAccessSpaceRoom = async (
@@ -98,15 +123,25 @@ export const canAccessSpaceRoom = async (
   const parsed = parseSpaceRoomId(roomId);
   if (!parsed) return false;
   const space = await Space.findById(parsed.spaceId);
-  const channel = space && getSpaceChannel(space, parsed.channelId);
-  if (!space || !channel || !hasSpacePermission(space, userId, 'VIEW_CHANNEL', channel)) return false;
+  if (!space) return false;
+
+  // Space owner always has complete access to everything
+  if (String(space.ownerId) === String(userId)) return true;
+
+  // Space administrator always has complete access
+  const userPermissions = getSpacePermissions(space, userId);
+  if (userPermissions & SPACE_PERMISSIONS.ADMINISTRATOR) return true;
+
+  const channel = getSpaceChannel(space, parsed.channelId);
+  if (!channel || !hasSpacePermission(space, userId, 'VIEW_CHANNEL', channel)) return false;
+
   const member = getSpaceMember(space, userId);
-  if (permission !== 'VIEW_CHANNEL' && userId !== space.ownerId &&
-    !(getSpacePermissions(space, userId) & SPACE_PERMISSIONS.ADMINISTRATOR) &&
-    member?.mutedUntil && member.mutedUntil > new Date()) return false;
+  if (permission !== 'VIEW_CHANNEL' && member?.mutedUntil && member.mutedUntil > new Date()) return false;
+
   const effectivePermission = permission === 'SEND_MESSAGES_IN_THREADS' && channel.type === 'forum'
     ? 'SEND_MESSAGES'
     : permission;
+
   if (parsed.threadId) {
     const thread = await SpaceThread.findOne({ _id: parsed.threadId, spaceId: space._id, channelId: channel.id });
     if (!thread) return false;

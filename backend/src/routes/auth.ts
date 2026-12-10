@@ -1,19 +1,25 @@
 import express from 'express';
-import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
+import { hashPassword, verifyPassword, needsPasswordRehash } from '../utils/password';
 import { randomUUID, createHash } from 'crypto';
 import { snowflake } from '../utils/snowflake';
 import { User } from '../models/User';
 import { AuthCredential } from '../models/AuthCredential';
 import { Conversation } from '../models/Conversation';
 import { Message } from '../models/Message';
+import { GroupChat } from '../models/GroupChat';
+import { Notification } from '../models/Notification';
+import { Space } from '../models/Space';
+import { SavedMessage } from '../models/SavedMessage';
 import requireAuth from '../middleware/auth';
-import { isDisposableEmail, isValidEmailFormat } from '../utils/emailValidation';
+import { isDisposableEmail, isValidEmailFormat, verifyEmailDomain } from '../utils/emailValidation';
+import { checkPasswordPwned } from '../utils/pwnedPasswords';
 import { MessageRequest } from '../models/MessageRequest';
 import { Report } from '../models/Report';
 import xss from 'xss';
-import { signUserToken, getJwtSecret } from '../utils/auth';
+import { signUserToken, signRefreshToken, verifyRefreshToken, getJwtSecret } from '../utils/auth';
+import { buildNoteExpiry, getVisibleNote, isNoteDuration, isNoteExpired, isUserOnline } from '../utils/notes';
 
 const router = express.Router();
 
@@ -43,23 +49,21 @@ async function assignMemberNumberAndBadges() {
 
 router.post('/signup', async (req: any, res: any) => {
   try {
-    const { email, username, password, provider = 'local' } = req.body as {
+    const { email, username, password, provider = 'local', allowBreachedPassword = false } = req.body as {
       email?: string;
       username?: string;
       password?: string;
       provider?: 'local' | 'google';
+      allowBreachedPassword?: boolean;
     };
 
     if (!email || !username || !password) {
       return res.status(400).json({ ok: false, message: 'Email, username, and password are required.' });
     }
 
-    if (!isValidEmailFormat(email)) {
-      return res.status(400).json({ ok: false, message: 'Invalid email format.' });
-    }
-
-    if (isDisposableEmail(email)) {
-      return res.status(400).json({ ok: false, message: 'Disposable email addresses are not allowed.' });
+    const domainCheck = await verifyEmailDomain(email);
+    if (!domainCheck.valid) {
+      return res.status(400).json({ ok: false, message: domainCheck.reason || 'Invalid email address or domain.' });
     }
 
     if (provider !== 'local' && provider !== 'google') {
@@ -74,14 +78,27 @@ router.post('/signup', async (req: any, res: any) => {
       return res.status(400).json({ ok: false, message: 'Password must be at least 8 characters.' });
     }
 
+    // HaveIBeenPwned password security check
+    const pwnedResult = await checkPasswordPwned(password);
+    if (pwnedResult.isPwned && !allowBreachedPassword) {
+      return res.status(400).json({
+        ok: false,
+        isPwned: true,
+        breachCount: pwnedResult.breachCount,
+        message: `This password was found in ${pwnedResult.breachCount.toLocaleString()} known data breaches. Please choose a safer password or acknowledge the risk to proceed.`
+      });
+    }
+
     const existingUser = await User.findOne({ $or: [{ email }, { username }] });
     if (existingUser) {
       return res.status(400).json({ ok: false, message: 'Account already exists with this email or username.' });
     }
 
     const userId = snowflake.nextId();
-    const passwordHash = await bcrypt.hash(password, 12);
-    const { nextMemberNumber, badges } = await assignMemberNumberAndBadges();
+    const [passwordHash, { nextMemberNumber, badges }] = await Promise.all([
+      hashPassword(password),
+      assignMemberNumberAndBadges()
+    ]);
 
     const user = await User.create({
       email,
@@ -92,7 +109,9 @@ router.post('/signup', async (req: any, res: any) => {
       pendingRequests: [],
       hasCompletedOnboarding: false,
       memberNumber: nextMemberNumber,
-      badges
+      badges,
+      breachedPasswordAcknowledged: pwnedResult.isPwned ? Boolean(allowBreachedPassword) : false,
+      breachedPasswordCount: pwnedResult.isPwned ? pwnedResult.breachCount : 0
     });
 
     await AuthCredential.create({ userId: user._id, provider: 'local', passwordHash });
@@ -103,10 +122,18 @@ router.post('/signup', async (req: any, res: any) => {
       username: user.username,
       provider: user.provider
     });
+    const refreshToken = signRefreshToken({
+      id: String(user._id),
+      userId: user.userId,
+      username: user.username,
+      provider: user.provider,
+      role: 'user'
+    });
 
     return res.status(201).json({
       ok: true,
       token,
+      refreshToken,
       user: {
         email: user.email,
         username: user.username,
@@ -135,22 +162,35 @@ router.post('/login', async (req: any, res: any) => {
       return res.status(400).json({ ok: false, message: 'Username/Email and password are required.' });
     }
 
-    const user = await User.findOne({ 
-      $or: [{ email: identifier }, { username: identifier }] 
-    });
+    const trimmedId = String(identifier).trim();
+    const userQuery = trimmedId.includes('@')
+      ? { $or: [{ email: trimmedId.toLowerCase() }, { username: trimmedId }] }
+      : { username: trimmedId };
+
+    const user = await User.findOne(userQuery)
+      .select('email username userId provider displayName avatar status hasCompletedOnboarding encryptedPrivateKey publicKey keySalt badges memberNumber role isBanned')
+      .lean();
     if (!user) {
       return res.status(401).json({ ok: false, message: 'Invalid credentials.' });
     }
 
     if (provider === 'local') {
-      const credential = await AuthCredential.findOne({ userId: user._id, provider: 'local' });
+      const credential = await AuthCredential.findOne({ userId: user._id, provider: 'local' })
+        .select('passwordHash')
+        .lean();
       if (!credential?.passwordHash) {
         return res.status(401).json({ ok: false, message: 'Invalid credentials.' });
       }
 
-      const isValid = await bcrypt.compare(password, credential.passwordHash);
+      const isValid = await verifyPassword(password, credential.passwordHash);
       if (!isValid) {
         return res.status(401).json({ ok: false, message: 'Invalid credentials.' });
+      }
+
+      if (needsPasswordRehash(credential.passwordHash)) {
+        void hashPassword(password)
+          .then(newHash => AuthCredential.updateOne({ _id: credential._id }, { $set: { passwordHash: newHash, updatedAt: new Date() } }))
+          .catch(() => {});
       }
     }
 
@@ -163,10 +203,18 @@ router.post('/login', async (req: any, res: any) => {
       provider: user.provider,
       role: user.role || 'user'
     });
+    const refreshToken = signRefreshToken({
+      id: String(user._id),
+      userId: user.userId,
+      username: user.username,
+      provider: user.provider,
+      role: user.role || 'user'
+    });
 
     return res.status(200).json({
       ok: true,
       token,
+      refreshToken,
       user: {
         email: user.email,
         username: user.username,
@@ -208,7 +256,10 @@ router.post('/admin/login', async (req: any, res: any) => {
 
   // Gateway key verification (Cloaks endpoint from port scanners & crawlers)
   const gatewayKey = req.headers['x-admin-gateway-key'] || req.query.gate || req.query.key || req.body?.gatewayKey;
-  const validGateways = ['space_sec_9942', 'omg', process.env.ADMIN_GATEWAY_KEY || 'space_sec_9942'];
+  const configuredGateway = process.env.ADMIN_GATEWAY_KEY;
+  const validGateways = configuredGateway
+    ? [configuredGateway]
+    : (process.env.NODE_ENV !== 'production' ? ['space_sec_9942', 'omg'] : []);
   
   if (!gatewayKey || !validGateways.includes(String(gatewayKey))) {
     // Return 404 to deceive scanners so they think the admin endpoint doesn't exist
@@ -221,11 +272,11 @@ router.post('/admin/login', async (req: any, res: any) => {
   }
 
   const cleanUsername = username.trim();
-  const envAdminUser = process.env.ADMIN_USERNAME || 'omg';
-  const envAdminPass = process.env.ADMIN_PASSWORD || '123';
+  const envAdminUser = process.env.ADMIN_USERNAME;
+  const envAdminPass = process.env.ADMIN_PASSWORD;
 
   // 1. Check against environment admin
-  if (cleanUsername === envAdminUser && password === envAdminPass) {
+  if (envAdminUser && envAdminPass && cleanUsername === envAdminUser && password === envAdminPass) {
     delete adminAttemptTracker[clientIp];
     return res.json({
       ok: true,
@@ -240,9 +291,14 @@ router.post('/admin/login', async (req: any, res: any) => {
     if (user && user.role === 'admin') {
       const cred = await AuthCredential.findOne({ userId: user._id, provider: 'local' });
       if (cred?.passwordHash) {
-        const isMatch = await bcrypt.compare(password, cred.passwordHash);
+        const isMatch = await verifyPassword(password, cred.passwordHash);
         if (isMatch) {
           delete adminAttemptTracker[clientIp];
+          if (needsPasswordRehash(cred.passwordHash)) {
+            void hashPassword(password)
+              .then(newHash => AuthCredential.updateOne({ _id: cred._id }, { $set: { passwordHash: newHash, updatedAt: new Date() } }))
+              .catch(() => {});
+          }
           return res.json({
             ok: true,
             token: signUserToken({ id: String(user._id), userId: user.userId, username: user.username, provider: 'local', role: 'admin' })
@@ -270,7 +326,9 @@ router.post('/admin/login', async (req: any, res: any) => {
 
 router.get('/me', requireAuth, async (req: any, res: any) => {
   try {
-    const user = await User.findById(req.user.id).select('email username userId provider displayName avatar banner bio pronouns themeGradient note customActivity hasCompletedOnboarding contacts pendingRequests status createdAt allowOneTimeMessages allowGroupAdds groupAddExceptions badges memberNumber role connections activity');
+    const user = await User.findById(req.user.id)
+      .select('email username userId provider displayName avatar banner bio pronouns themeGradient note customActivity hasCompletedOnboarding contacts pendingRequests status createdAt allowOneTimeMessages allowGroupAdds groupAddExceptions badges memberNumber role connections activity nicknames oneTimeMessageCooldowns oneTimeMessageAcceptedUsers blockedUsers')
+      .lean();
     if (!user) return res.status(404).json({ ok: false, message: 'User not found' });
     return res.json({ ok: true, user });
   } catch (err) {
@@ -295,14 +353,14 @@ router.patch('/password', requireAuth, async (req: any, res: any) => {
     }
 
     const credential = await AuthCredential.findOne({ userId: req.user.id, provider: 'local' });
-    if (!credential?.passwordHash || !(await bcrypt.compare(currentPassword, credential.passwordHash))) {
+    if (!credential?.passwordHash || !(await verifyPassword(currentPassword, credential.passwordHash))) {
       return res.status(401).json({ ok: false, message: 'Current password is incorrect.' });
     }
 
     const account = await User.findById(req.user.id);
     if (!account) return res.status(404).json({ ok: false, message: 'User not found.' });
 
-    credential.passwordHash = await bcrypt.hash(newPassword, 12);
+    credential.passwordHash = await hashPassword(newPassword);
     account.encryptedPrivateKey = encryptedPrivateKey;
     account.keySalt = keySalt;
     await Promise.all([credential.save(), account.save()]);
@@ -311,6 +369,135 @@ router.patch('/password', requireAuth, async (req: any, res: any) => {
   } catch (error) {
     console.error('Failed to update password', error);
     return res.status(500).json({ ok: false, message: 'Failed to update password.' });
+  }
+});
+
+// Store client-wrapped E2EE Recovery Key backup
+router.post('/recovery-key', requireAuth, async (req: any, res: any) => {
+  try {
+    const { recoveryKey, recoveryEncryptedPrivateKey, recoveryKeySalt } = req.body as {
+      recoveryKey?: string;
+      recoveryEncryptedPrivateKey?: string;
+      recoveryKeySalt?: string;
+    };
+    const cleanKey = typeof recoveryKey === 'string' ? recoveryKey.trim().toUpperCase() : '';
+    if (cleanKey.length < 16 || !recoveryEncryptedPrivateKey || !recoveryKeySalt) {
+      return res.status(400).json({ ok: false, message: 'Valid recovery key and encrypted backup payload are required.' });
+    }
+    const account = await User.findById(req.user.id);
+    if (!account) return res.status(404).json({ ok: false, message: 'User not found.' });
+
+    account.recoveryKeyHash = await hashPassword(cleanKey);
+    account.recoveryEncryptedPrivateKey = recoveryEncryptedPrivateKey;
+    account.recoveryKeySalt = recoveryKeySalt;
+    await account.save();
+
+    return res.json({ ok: true, message: 'Recovery key saved.' });
+  } catch (error) {
+    console.error('Failed to save recovery key', error);
+    return res.status(500).json({ ok: false, message: 'Failed to save recovery key.' });
+  }
+});
+
+// Verify Recovery Key for Forgot Password flow
+router.post('/forgot-password/verify-recovery', async (req: any, res: any) => {
+  try {
+    const { identifier, recoveryKey } = req.body as { identifier?: string; recoveryKey?: string };
+    const cleanId = typeof identifier === 'string' ? identifier.trim() : '';
+    const cleanKey = typeof recoveryKey === 'string' ? recoveryKey.trim().toUpperCase() : '';
+    if (!cleanId || !cleanKey) {
+      return res.status(400).json({ ok: false, message: 'Username/email and recovery key are required.' });
+    }
+
+    const user = await User.findOne(
+      cleanId.includes('@') ? { $or: [{ email: cleanId.toLowerCase() }, { username: cleanId }] } : { username: cleanId }
+    ).select('_id userId username recoveryKeyHash recoveryEncryptedPrivateKey recoveryKeySalt publicKey').lean();
+
+    if (!user || !user.recoveryKeyHash) {
+      return res.status(401).json({ ok: false, message: 'Invalid account or no recovery key has been set for this account.' });
+    }
+
+    const valid = await verifyPassword(cleanKey, user.recoveryKeyHash);
+    if (!valid) {
+      return res.status(401).json({ ok: false, message: 'Recovery key does not match.' });
+    }
+
+    const resetToken = jwt.sign(
+      { sub: String(user._id), userId: user.userId, purpose: 'password-reset' },
+      getJwtSecret(),
+      { expiresIn: '10m' }
+    );
+
+    return res.json({
+      ok: true,
+      resetToken,
+      recoveryEncryptedPrivateKey: user.recoveryEncryptedPrivateKey,
+      recoveryKeySalt: user.recoveryKeySalt,
+      publicKey: user.publicKey
+    });
+  } catch (error) {
+    console.error('Recovery key verification failed', error);
+    return res.status(500).json({ ok: false, message: 'Recovery verification failed.' });
+  }
+});
+
+// Reset Password using short-lived Recovery Reset Token
+router.post('/forgot-password/reset', async (req: any, res: any) => {
+  try {
+    const { resetToken, newPassword, newEncryptedPrivateKey, newKeySalt, allowBreachedPassword = false } = req.body as {
+      resetToken?: string;
+      newPassword?: string;
+      newEncryptedPrivateKey?: string;
+      newKeySalt?: string;
+      allowBreachedPassword?: boolean;
+    };
+
+    if (!resetToken || !newPassword || newPassword.length < 8) {
+      return res.status(400).json({ ok: false, message: 'Reset token and a new password (at least 8 characters) are required.' });
+    }
+
+    let decoded: any;
+    try {
+      decoded = jwt.verify(resetToken, getJwtSecret());
+    } catch {
+      return res.status(401).json({ ok: false, message: 'Reset session expired. Please verify your recovery key again.' });
+    }
+    if (decoded?.purpose !== 'password-reset' || !decoded?.sub) {
+      return res.status(401).json({ ok: false, message: 'Invalid reset token.' });
+    }
+
+    const pwnedResult = await checkPasswordPwned(newPassword);
+    if (pwnedResult.isPwned && !allowBreachedPassword) {
+      return res.status(400).json({
+        ok: false,
+        isPwned: true,
+        breachCount: pwnedResult.breachCount,
+        message: `This password appeared in ${pwnedResult.breachCount.toLocaleString()} known data breaches. Choose a stronger password.`
+      });
+    }
+
+    const account = await User.findById(decoded.sub);
+    if (!account) return res.status(404).json({ ok: false, message: 'User not found.' });
+
+    const newHash = await hashPassword(newPassword);
+    await AuthCredential.findOneAndUpdate(
+      { userId: account._id, provider: 'local' },
+      { $set: { passwordHash: newHash, updatedAt: new Date() } },
+      { upsert: true }
+    );
+
+    if (newEncryptedPrivateKey && newKeySalt) {
+      account.encryptedPrivateKey = newEncryptedPrivateKey;
+      account.keySalt = newKeySalt;
+    }
+    account.breachedPasswordAcknowledged = pwnedResult.isPwned ? Boolean(allowBreachedPassword) : false;
+    account.breachedPasswordCount = pwnedResult.isPwned ? pwnedResult.breachCount : 0;
+    await account.save();
+
+    return res.json({ ok: true, message: 'Password reset successfully. You can now sign in.' });
+  } catch (error) {
+    console.error('Password reset failed', error);
+    return res.status(500).json({ ok: false, message: 'Failed to reset password.' });
   }
 });
 
@@ -328,7 +515,9 @@ router.post('/verify-token', async (req: any, res: any) => {
       return res.status(401).json({ ok: false, message: 'Invalid token' });
     }
 
-    const user = await User.findById(userDocumentId).select('email username userId provider displayName avatar banner bio pronouns hasCompletedOnboarding contacts pendingRequests encryptedPrivateKey publicKey keySalt status createdAt allowOneTimeMessages allowGroupAdds groupAddExceptions badges memberNumber');
+    const user = await User.findById(userDocumentId)
+      .select('email username userId provider displayName avatar banner bio pronouns hasCompletedOnboarding contacts pendingRequests encryptedPrivateKey publicKey keySalt status createdAt allowOneTimeMessages allowGroupAdds groupAddExceptions badges memberNumber blockedUsers oneTimeMessageCooldowns oneTimeMessageAcceptedUsers')
+      .lean();
     if (!user) {
       return res.status(404).json({ ok: false, message: 'User not found' });
     }
@@ -369,23 +558,49 @@ router.post('/verify-token', async (req: any, res: any) => {
   }
 });
 
+router.post('/check-username', async (req: any, res: any) => {
+  try {
+    const raw = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    if (raw.length < 3 || raw.length > 32) {
+      return res.status(400).json({ ok: false, available: false, message: 'Username must be 3 to 32 characters.' });
+    }
+    const existingUser = await User.findOne({ username: raw }).select('_id').lean();
+    return res.json({
+      ok: true,
+      available: !existingUser,
+      message: existingUser ? 'Username is already taken.' : 'Username is available.'
+    });
+  } catch (error) {
+    console.error('Username check failed', error);
+    return res.status(500).json({ ok: false, message: 'Username check failed' });
+  }
+});
+
 router.post('/check-email', async (req: any, res: any) => {
   try {
     const { email } = req.body as { email?: string };
     
-    if (!email || !isValidEmailFormat(email)) {
-      return res.status(400).json({ ok: false, message: 'Invalid email format' });
+    if (!email) {
+      return res.status(400).json({ ok: false, message: 'Email is required' });
     }
 
-    if (isDisposableEmail(email)) {
-      return res.status(400).json({ ok: false, message: 'Disposable emails not allowed' });
+    const domainCheck = await verifyEmailDomain(email);
+    if (!domainCheck.valid) {
+      return res.status(400).json({
+        ok: false,
+        available: false,
+        valid: false,
+        message: domainCheck.reason || 'Invalid email address or domain'
+      });
     }
 
     const existingUser = await User.findOne({ email });
     
     return res.json({
       ok: true,
-      available: !existingUser
+      available: !existingUser,
+      valid: true,
+      message: existingUser ? 'This email is already in use.' : 'Email is available and verified.'
     });
   } catch (error) {
     console.error('Email check failed', error);
@@ -393,24 +608,59 @@ router.post('/check-email', async (req: any, res: any) => {
   }
 });
 
+router.post('/check-password', async (req: any, res: any) => {
+  try {
+    const { password } = req.body as { password?: string };
+    if (!password || typeof password !== 'string') {
+      return res.status(400).json({ ok: false, message: 'Password is required' });
+    }
+
+    const pwnedResult = await checkPasswordPwned(password);
+    return res.json({
+      ok: true,
+      isPwned: pwnedResult.isPwned,
+      breachCount: pwnedResult.breachCount
+    });
+  } catch (err) {
+    console.error('Password breach check failed', err);
+    return res.status(500).json({ ok: false, message: 'Could not check password breach status' });
+  }
+});
+
 // Google OAuth callback endpoint
 router.post('/google/callback', async (req: any, res: any) => {
   try {
-    const { idToken, email, username } = req.body as {
+    const { idToken, username } = req.body as {
       idToken?: string;
       email?: string;
       username?: string;
     };
 
-    if (!idToken || !email) {
-      return res.status(400).json({ ok: false, message: 'Google ID token and email are required' });
+    if (!idToken || typeof idToken !== 'string') {
+      return res.status(400).json({ ok: false, message: 'Google ID token is required' });
+    }
+
+    // Cryptographically verify Google ID token via Google's tokeninfo endpoint
+    const verifyRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+    if (!verifyRes.ok) {
+      return res.status(401).json({ ok: false, message: 'Invalid or expired Google ID token' });
+    }
+    const tokenInfo = await verifyRes.json() as { email?: string; email_verified?: string | boolean; aud?: string };
+    const configuredClientId = process.env.GOOGLE_CLIENT_ID;
+    if (configuredClientId && tokenInfo.aud !== configuredClientId) {
+      return res.status(401).json({ ok: false, message: 'Google token audience mismatch' });
+    }
+    const verifiedEmail = typeof tokenInfo.email === 'string' ? tokenInfo.email.trim().toLowerCase() : '';
+    const isVerified = tokenInfo.email_verified === true || tokenInfo.email_verified === 'true';
+    if (!verifiedEmail || !isVerified) {
+      return res.status(401).json({ ok: false, message: 'Verified Google email is required' });
     }
 
     // Hash the Google ID token for zero-knowledge storage
     const hashedToken = createHash('sha256').update(idToken).digest('hex');
 
-    // Check if user exists with this email
-    let user = await User.findOne({ email });
+    // Check if user exists with this verified email
+    let user = await User.findOne({ email: verifiedEmail });
 
     if (user) {
       // Update Google credential if user exists
@@ -421,11 +671,11 @@ router.post('/google/callback', async (req: any, res: any) => {
       );
     } else {
       // Create new user with Google OAuth
-      const generatedUsername = username || email.split('@')[0] + randomUUID().slice(0, 4);
+      const generatedUsername = username || verifiedEmail.split('@')[0] + randomUUID().slice(0, 4);
       const { nextMemberNumber, badges } = await assignMemberNumberAndBadges();
       
       user = await User.create({
-        email,
+        email: verifiedEmail,
         username: generatedUsername,
         userId: randomUUID(),
         provider: 'google',
@@ -527,31 +777,421 @@ router.get('/spaces', requireAuth, async (req: any, res: any) => {
   }
 });
 
+// Shared query builders (reused by standalone endpoints and /bootstrap)
+async function getOnlineUsersForUser(io: any, excludeUserId: string) {
+  const onlineIdSet = new Set<string>();
+  if (io) {
+    io.sockets.sockets.forEach((socket: any) => {
+      const user = socket.user;
+      if (user && user.userId && user.userId !== excludeUserId) {
+        onlineIdSet.add(user.userId);
+      }
+    });
+  }
+  const onlineUserIds = Array.from(onlineIdSet);
+  if (onlineUserIds.length === 0) return [];
+  return User.find({
+    userId: { $in: onlineUserIds },
+    status: { $ne: 'offline' }
+  })
+    .select('username displayName avatar userId status')
+    .lean();
+}
+
+async function getFriendsForUser(io: any, currentUser: any) {
+  const contacts = currentUser.contacts || [];
+  if (contacts.length === 0) return [];
+  const friends = await User.find({
+    userId: { $in: contacts }
+  })
+    .select('username displayName avatar userId bio pronouns banner status website createdAt allowOneTimeMessages badges memberNumber note customActivity')
+    .lean();
+
+  return friends.map((friend: any) => {
+    const obj = { ...friend };
+    const online = obj.status === 'offline' ? false : isUserOnline(io, obj.userId, obj.status);
+    obj.note = getVisibleNote(obj.note, currentUser.userId, obj.userId, online);
+    return obj;
+  });
+}
+
+async function getConversationsForUser(currentUser: any) {
+  const friendIds: string[] = currentUser.contacts || [];
+  const blockedUsers: string[] = currentUser.blockedUsers || [];
+
+  const [conversations, usersWhoBlockedMe] = await Promise.all([
+    Conversation.find({
+      participants: currentUser.userId,
+      status: { $in: ['accepted', 'pending_one_time'] }
+    }).lean(),
+    User.find({ blockedUsers: currentUser.userId }).distinct('userId')
+  ]);
+
+  const blockedConversationIds = Array.from(new Set([...blockedUsers, ...usersWhoBlockedMe]));
+  const otherUserIds = Array.from(new Set([
+    ...friendIds,
+    ...blockedConversationIds,
+    ...conversations.flatMap((c: any) => (c.participants || []).filter((id: string) => id !== currentUser.userId))
+  ]));
+
+  const roomIds = Array.from(new Set([
+    ...friendIds.map((friendId: string) => [currentUser.userId, friendId].sort().join('_')),
+    ...blockedConversationIds.map((blockedId: string) => [currentUser.userId, blockedId].sort().join('_')),
+    ...conversations.map((c: any) => c.roomId)
+  ]));
+
+  const [users, roomStats] = await Promise.all([
+    otherUserIds.length > 0
+      ? User.find({ userId: { $in: otherUserIds } }).select('userId username displayName avatar status').lean()
+      : Promise.resolve([]),
+    roomIds.length > 0
+      ? Message.aggregate([
+          { $match: { roomId: { $in: roomIds } } },
+          { $sort: { roomId: 1, createdAt: -1 } },
+          {
+            $group: {
+              _id: '$roomId',
+              lastMessage: {
+                $first: {
+                  _id: '$_id',
+                  content: '$content',
+                  createdAt: '$createdAt',
+                  senderId: '$senderId',
+                  readBy: '$readBy',
+                  isSystemMessage: '$isSystemMessage',
+                  systemType: '$systemType'
+                }
+              },
+              unreadCount: {
+                $sum: {
+                  $cond: [
+                    {
+                      $and: [
+                        { $ne: ['$senderId', currentUser.userId] },
+                        { $not: [{ $in: [currentUser.userId, { $ifNull: ['$readBy', []] }] }] }
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          }
+        ])
+      : Promise.resolve([])
+  ]);
+
+  const usersById = new Map(users.map((u: any) => [u.userId, u]));
+  const latestMessageByRoom = new Map<string, any>();
+  const unreadCountByRoom = new Map<string, number>();
+  for (const stat of roomStats) {
+    latestMessageByRoom.set(stat._id, stat.lastMessage);
+    unreadCountByRoom.set(stat._id, stat.unreadCount || 0);
+  }
+
+  const serializeLastMessage = (message: any) => message ? {
+    id: message._id,
+    content: message.content,
+    timestamp: message.createdAt,
+    senderId: message.senderId,
+    readBy: message.readBy,
+    isSystemMessage: message.isSystemMessage,
+    systemType: message.systemType
+  } : null;
+
+  const conversationsWithDetails = conversations.map((conversation: any) => {
+    const otherUserId = conversation.participants.find((id: string) => id !== currentUser.userId);
+    const otherUser = otherUserId ? usersById.get(otherUserId) : null;
+    const lastMessage = latestMessageByRoom.get(conversation.roomId);
+    return {
+      roomId: conversation.roomId,
+      status: conversation.status,
+      isOneTimeMessage: conversation.isOneTimeMessage,
+      initiatedBy: conversation.initiatedBy,
+      otherUser: otherUser ? {
+        userId: otherUser.userId,
+        username: otherUser.username,
+        displayName: otherUser.displayName,
+        avatar: otherUser.avatar,
+        status: otherUser.status
+      } : null,
+      lastMessage: serializeLastMessage(lastMessage),
+      unreadCount: unreadCountByRoom.get(conversation.roomId) || 0,
+      updatedAt: conversation.updatedAt
+    };
+  });
+
+  const includedRooms = new Set(conversations.map((c: any) => c.roomId));
+  friendIds.forEach((friendId: string) => {
+    const roomId = [currentUser.userId, friendId].sort().join('_');
+    if (includedRooms.has(roomId)) return;
+    const otherUser = usersById.get(friendId);
+    if (!otherUser) return;
+    const lastMessage = latestMessageByRoom.get(roomId);
+    conversationsWithDetails.push({
+      roomId,
+      status: 'accepted',
+      isOneTimeMessage: false,
+      initiatedBy: currentUser.userId,
+      otherUser: {
+        userId: otherUser.userId,
+        username: otherUser.username,
+        displayName: otherUser.displayName,
+        avatar: otherUser.avatar,
+        status: otherUser.status
+      },
+      lastMessage: serializeLastMessage(lastMessage),
+      unreadCount: unreadCountByRoom.get(roomId) || 0,
+      updatedAt: lastMessage?.createdAt || new Date(0)
+    });
+  });
+
+  blockedConversationIds.forEach((blockedId: string) => {
+    const roomId = [currentUser.userId, blockedId].sort().join('_');
+    if (includedRooms.has(roomId)) return;
+    const otherUser = usersById.get(blockedId);
+    if (!otherUser) return;
+    const lastMessage = latestMessageByRoom.get(roomId);
+    conversationsWithDetails.push({
+      roomId,
+      status: 'accepted',
+      isOneTimeMessage: false,
+      initiatedBy: currentUser.userId,
+      otherUser: {
+        userId: otherUser.userId,
+        username: otherUser.username,
+        displayName: otherUser.displayName,
+        avatar: otherUser.avatar,
+        status: otherUser.status
+      },
+      lastMessage: serializeLastMessage(lastMessage),
+      unreadCount: unreadCountByRoom.get(roomId) || 0,
+      updatedAt: lastMessage?.createdAt || new Date(0)
+    });
+  });
+
+  conversationsWithDetails.sort((a: any, b: any) => {
+    const aActivity = new Date(a.lastMessage?.timestamp || a.updatedAt).getTime();
+    const bActivity = new Date(b.lastMessage?.timestamp || b.updatedAt).getTime();
+    return bActivity - aActivity;
+  });
+
+  return conversationsWithDetails;
+}
+
+async function getActivityUsersForUser(io: any, currentUser: any, preloadedSpaces?: any[]) {
+  const candidateIds = new Set<string>([currentUser.userId, ...(currentUser.contacts || [])]);
+  const spaces = preloadedSpaces ?? await Space.find({ 'members.userId': currentUser.userId }).select('members.userId').lean() as any[];
+  for (const space of spaces) {
+    for (const member of space.members || []) {
+      if (member?.userId) candidateIds.add(member.userId);
+    }
+  }
+
+  const users = await User.find({
+    userId: { $in: Array.from(candidateIds) },
+    note: { $exists: true }
+  }).select('userId username displayName avatar status note').lean() as any[];
+
+  const blocked = new Set(currentUser.blockedUsers || []);
+  return users
+    .filter(user => !blocked.has(user.userId))
+    .map(user => {
+      const online = isUserOnline(io, user.userId);
+      const note = getVisibleNote(user.note, currentUser.userId, user.userId, online);
+      if (!note) return null;
+      return {
+        userId: user.userId,
+        username: user.username,
+        displayName: user.displayName || user.username,
+        avatar: user.avatar || '',
+        status: user.status || 'active',
+        online,
+        note
+      };
+    })
+    .filter(Boolean)
+    .sort((a: any, b: any) => {
+      const aCreated = new Date(a.note?.createdAt || 0).getTime();
+      const bCreated = new Date(b.note?.createdAt || 0).getTime();
+      return bCreated - aCreated;
+    });
+}
+
+// Single-request dashboard bootstrap endpoint (replaces 11+ initial mount HTTP calls)
+router.get('/bootstrap', requireAuth, async (req: any, res: any) => {
+  try {
+    const currentUser = await User.findById(req.user.id)
+      .select('email username userId provider displayName avatar banner bio pronouns themeGradient note customActivity hasCompletedOnboarding contacts pendingRequests blockedUsers nicknames status createdAt allowOneTimeMessages allowGroupAdds groupAddExceptions badges memberNumber role oneTimeMessageCooldowns oneTimeMessageAcceptedUsers')
+      .lean();
+    if (!currentUser) return res.status(404).json({ ok: false, message: 'User not found' });
+
+    const io = req.app.get('io');
+    const pendingUserIds = (currentUser.pendingRequests || []).map((r: any) => r.userId).filter(Boolean);
+    const blockedIds = currentUser.blockedUsers || [];
+
+    const [
+      onlineUsers,
+      friends,
+      conversations,
+      notifications,
+      rawGroups,
+      rawSpaces,
+      pendingUsers,
+      blockedUserProfiles,
+      messageRequests,
+      starredMessages
+    ] = await Promise.all([
+      getOnlineUsersForUser(io, currentUser.userId),
+      getFriendsForUser(io, currentUser),
+      getConversationsForUser(currentUser),
+      Notification.find({ recipientUserId: currentUser.userId }).sort({ createdAt: -1 }).limit(100).lean(),
+      GroupChat.find({ 'members.userId': currentUser.userId }).lean(),
+      Space.find({ 'members.userId': currentUser.userId })
+        .select('name description icon banner ownerId members roles categories channels isPublic discoveryCategory discoveryTags createdAt inviteCode emojis stickers')
+        .lean(),
+      pendingUserIds.length > 0
+        ? User.find({ userId: { $in: pendingUserIds } }).select('username displayName avatar userId').lean()
+        : Promise.resolve([]),
+      blockedIds.length > 0
+        ? User.find({ userId: { $in: blockedIds } }).select('username displayName avatar userId status').lean()
+        : Promise.resolve([]),
+      MessageRequest.find({ recipientUserId: currentUser.userId, status: 'pending' }).sort({ createdAt: -1 }).lean(),
+      SavedMessage.find({ userId: currentUser.userId, kind: 'star' }).sort({ createdAt: -1 }).limit(200).lean()
+    ]);
+
+    // Populate group members with a single batch query + run activity feed using already-fetched spaces
+    const allGroupMemberIds = Array.from(new Set(rawGroups.flatMap((g: any) => (g.members || []).map((m: any) => m.userId)).filter(Boolean)));
+    const [groupUsers, activityUsers] = await Promise.all([
+      allGroupMemberIds.length > 0
+        ? User.find({ userId: { $in: allGroupMemberIds } }).select('username displayName avatar publicKey userId badges memberNumber').lean()
+        : Promise.resolve([]),
+      getActivityUsersForUser(io, currentUser, rawSpaces)
+    ]);
+
+    const groupUsersById = new Map(groupUsers.map((u: any) => [u.userId, u]));
+    const groups = rawGroups.map((group: any) => ({
+      ...group,
+      members: (group.members || []).map((member: any) => {
+        const u = groupUsersById.get(member.userId);
+        return {
+          ...member,
+          username: u?.username,
+          displayName: u?.displayName,
+          avatar: u?.avatar,
+          publicKey: u?.publicKey,
+          badges: u?.badges || [],
+          memberNumber: u?.memberNumber
+        };
+      })
+    }));
+
+    const spaces = rawSpaces.map((space: any) => {
+      const safe = { ...space };
+      delete safe.inviteCode;
+      delete safe.emojis;
+      delete safe.stickers;
+      return {
+        ...safe,
+        members: (space.members || []).map((m: any) => ({
+          userId: m.userId,
+          roleIds: m.roleIds,
+          temporaryRoleAssignments: m.temporaryRoleAssignments || [],
+          nickname: m.nickname,
+          joinedAt: m.joinedAt,
+          mutedUntil: m.mutedUntil
+        }))
+      };
+    });
+
+    const emojis = rawSpaces.flatMap((space: any) => (space.emojis || []).map((asset: any) => ({
+      id: asset.id,
+      name: asset.name,
+      url: asset.url,
+      animated: Boolean(asset.animated),
+      spaceId: String(space._id || space.id),
+      spaceName: space.name,
+      spaceIcon: space.icon || '',
+      spaceIsPublic: Boolean(space.isPublic),
+      spaceInviteCode: space.inviteCode || ''
+    })));
+
+    const stickers = rawSpaces.flatMap((space: any) => (space.stickers || []).map((asset: any) => ({
+      id: asset.id,
+      name: asset.name,
+      url: asset.url,
+      animated: Boolean(asset.animated),
+      associatedEmoji: asset.associatedEmoji || '',
+      spaceId: String(space._id || space.id),
+      spaceName: space.name,
+      spaceIcon: space.icon || '',
+      spaceIsPublic: Boolean(space.isPublic),
+      spaceInviteCode: space.inviteCode || ''
+    })));
+
+    const pendingRequests = pendingUsers.map((u: any) => {
+      const requestObj = (currentUser.pendingRequests || []).find((r: any) => r.userId === u.userId);
+      return { ...u, note: requestObj ? requestObj.note : undefined };
+    });
+
+    return res.json({
+      ok: true,
+      me: currentUser,
+      onlineUsers,
+      friends,
+      conversations,
+      notifications: notifications.map((n: any) => ({
+        id: String(n._id),
+        roomId: n.roomId,
+        senderId: n.senderId,
+        senderName: n.senderName,
+        messageId: n.messageId,
+        type: n.type,
+        groupName: n.groupName,
+        createdAt: n.createdAt instanceof Date ? n.createdAt.toISOString() : n.createdAt,
+        readAt: n.readAt instanceof Date ? n.readAt.toISOString() : n.readAt
+      })),
+      groups,
+      spaces,
+      pendingRequests,
+      blockedUsers: blockedUserProfiles,
+      messageRequests: messageRequests.map((r: any) => ({
+        id: r._id,
+        senderId: r.senderUserId,
+        username: r.senderUsername,
+        content: r.content,
+        timestamp: r.createdAt
+      })),
+      starredMessages: starredMessages.map((saved: any) => ({
+        id: String(saved._id),
+        messageId: saved.messageId,
+        roomId: saved.roomId,
+        kind: saved.kind,
+        preview: saved.preview,
+        senderId: saved.senderId,
+        senderName: saved.senderName,
+        roomLabel: saved.roomLabel,
+        spaceId: saved.spaceId,
+        channelId: saved.channelId,
+        threadId: saved.threadId,
+        messageCreatedAt: saved.messageCreatedAt,
+        createdAt: saved.createdAt
+      })),
+      activityUsers,
+      availableAssets: { emojis, stickers }
+    });
+  } catch (error) {
+    console.error('Bootstrap failed', error);
+    return res.status(500).json({ ok: false, message: 'Failed to load initial dashboard state.' });
+  }
+});
+
 // Get online users (real-time tracking via socket.io)
 router.get('/online', requireAuth, async (req: any, res: any) => {
   try {
-    const currentUser = await User.findById(req.user.id);
-    if (!currentUser) {
-      return res.status(404).json({ ok: false, message: 'User not found' });
-    }
-
     const io = req.app.get('io');
-    const onlineUserIds: string[] = [];
-    
-    // Get all users who have active socket connections
-    if (io) {
-      io.sockets.sockets.forEach((socket: any) => {
-        const user = socket.user;
-        if (user && user.userId && user.userId !== currentUser.userId) {
-          onlineUserIds.push(user.userId);
-        }
-      });
-    }
-
-    const onlineUsers = await User.find({
-      userId: { $in: onlineUserIds }
-    }).select('username displayName avatar userId');
-
+    const onlineUsers = await getOnlineUsersForUser(io, req.user.userId);
     return res.json({
       ok: true,
       users: onlineUsers
@@ -565,18 +1205,17 @@ router.get('/online', requireAuth, async (req: any, res: any) => {
 // Get user's friends
 router.get('/friends', requireAuth, async (req: any, res: any) => {
   try {
-    const currentUser = await User.findById(req.user.id);
+    const currentUser = await User.findById(req.user.id).select('userId contacts').lean();
     if (!currentUser) {
       return res.status(404).json({ ok: false, message: 'User not found' });
     }
 
-    const friends = await User.find({
-      userId: { $in: currentUser.contacts }
-    }).select('username displayName avatar userId bio pronouns banner status website createdAt allowOneTimeMessages badges memberNumber');
+    const io = req.app.get('io');
+    const safeFriends = await getFriendsForUser(io, currentUser);
 
     return res.json({
       ok: true,
-      friends
+      friends: safeFriends
     });
   } catch (error) {
     console.error('Failed to load friends', error);
@@ -586,10 +1225,13 @@ router.get('/friends', requireAuth, async (req: any, res: any) => {
 
 router.get('/friends/blocked', requireAuth, async (req: any, res: any) => {
   try {
-    const currentUser = await User.findById(req.user.id).select('blockedUsers');
+    const currentUser = await User.findById(req.user.id).select('blockedUsers').lean();
     if (!currentUser) return res.status(404).json({ ok: false, message: 'User not found' });
-    const users = await User.find({ userId: { $in: currentUser.blockedUsers || [] } })
-      .select('username displayName avatar userId status');
+    const blockedIds = currentUser.blockedUsers || [];
+    if (blockedIds.length === 0) return res.json({ ok: true, users: [] });
+    const users = await User.find({ userId: { $in: blockedIds } })
+      .select('username displayName avatar userId status')
+      .lean();
     return res.json({ ok: true, users });
   } catch (error) {
     console.error('Failed to load blocked users', error);
@@ -644,6 +1286,15 @@ router.get('/user/:userId/profile', requireAuth, async (req: any, res: any) => {
           return safeConn;
         });
     }
+    const io = req.app.get('io');
+    userObj.note = getVisibleNote(
+      (targetUser as any).note,
+      req.user.userId,
+      targetUser.userId,
+      isUserOnline(io, targetUser.userId)
+    ) || undefined;
+    // Game/Rich Presence activity is intentionally not exposed on profiles.
+    userObj.activity = undefined;
     return res.json({
       ok: true,
       user: userObj
@@ -871,20 +1522,24 @@ router.post('/friends/decline', requireAuth, async (req: any, res: any) => {
 // Get pending friend requests
 router.get('/friends/pending', requireAuth, async (req: any, res: any) => {
   try {
-    const currentUser = await User.findById(req.user.id);
+    const currentUser = await User.findById(req.user.id).select('pendingRequests').lean();
     if (!currentUser) {
       return res.status(404).json({ ok: false, message: 'User not found' });
     }
 
-    const pendingUserIds = currentUser.pendingRequests.map((r: any) => r.userId);
+    const pendingUserIds = (currentUser.pendingRequests || []).map((r: any) => r.userId).filter(Boolean);
+    if (pendingUserIds.length === 0) {
+      return res.json({ ok: true, requests: [] });
+    }
+
     const pendingUsers = await User.find({
       userId: { $in: pendingUserIds }
-    }).select('username displayName avatar userId');
+    }).select('username displayName avatar userId').lean();
 
-    const pendingRequests = pendingUsers.map(user => {
-      const requestObj = currentUser.pendingRequests.find((r: any) => r.userId === user.userId);
+    const pendingRequests = pendingUsers.map((user: any) => {
+      const requestObj = (currentUser.pendingRequests || []).find((r: any) => r.userId === user.userId);
       return {
-        ...user.toObject(),
+        ...user,
         note: requestObj ? (requestObj as any).note : undefined
       };
     });
@@ -1030,7 +1685,7 @@ router.patch('/status', requireAuth, async (req: any, res: any) => {
   try {
     const { status } = req.body;
     
-    if (!['active', 'inactive', 'dnd'].includes(status)) {
+    if (!['active', 'inactive', 'dnd', 'offline'].includes(status)) {
       return res.status(400).json({ ok: false, message: 'Invalid status' });
     }
 
@@ -1050,6 +1705,12 @@ router.patch('/status', requireAuth, async (req: any, res: any) => {
           userId: currentUser.userId,
           status
         });
+      });
+      // Emit presence event
+      io.emit('user:status', {
+        userId: currentUser.userId,
+        online: status !== 'offline',
+        status
       });
     }
 
@@ -1208,9 +1869,12 @@ router.post('/privacy/group-adds', requireAuth, async (req: any, res: any) => {
   }
 });
 
-// Admin route to clear all messages and chats (for testing)
+// Admin route to clear all messages and chats (disabled unless explicitly enabled for dev/test)
 router.post('/admin/clear-messages', requireAuth, async (req: any, res: any) => {
   if (req.user.role !== 'admin') return res.status(403).json({ ok: false, message: 'Insufficient permissions' });
+  if (process.env.ENABLE_DESTRUCTIVE_ADMIN_ROUTES !== 'true') {
+    return res.status(403).json({ ok: false, message: 'Destructive admin routes are disabled.' });
+  }
   try {
     const { Message } = await import('../models/Message');
     const { GroupChat } = await import('../models/GroupChat');
@@ -1228,9 +1892,12 @@ router.post('/admin/clear-messages', requireAuth, async (req: any, res: any) => 
   }
 });
 
-// Admin route to clear all users (for testing)
+// Admin route to clear all users (disabled unless explicitly enabled for dev/test)
 router.post('/admin/clear-all-users', requireAuth, async (req: any, res: any) => {
   if (req.user.role !== 'admin') return res.status(403).json({ ok: false, message: 'Insufficient permissions' });
+  if (process.env.ENABLE_DESTRUCTIVE_ADMIN_ROUTES !== 'true') {
+    return res.status(403).json({ ok: false, message: 'Destructive admin routes are disabled.' });
+  }
   try {
     const result = await User.deleteMany({});
     await AuthCredential.deleteMany({});
@@ -1551,15 +2218,12 @@ router.post('/messages/request', requireAuth, async (req: any, res: any) => {
 // Get Message Requests
 router.get('/messages/requests', requireAuth, async (req: any, res: any) => {
   try {
-    const currentUser = await User.findById(req.user.id);
-    if (!currentUser) return res.status(404).json({ ok: false, message: 'User not found' });
-
     const requests = await MessageRequest.find({
-      recipientUserId: currentUser.userId,
+      recipientUserId: req.user.userId,
       status: 'pending'
-    }).sort({ createdAt: -1 });
+    }).sort({ createdAt: -1 }).lean();
 
-    const formattedRequests = requests.map(r => ({
+    const formattedRequests = requests.map((r: any) => ({
       id: r._id,
       senderId: r.senderUserId,
       username: r.senderUsername,
@@ -1672,129 +2336,10 @@ router.post('/messages/request/action', requireAuth, async (req: any, res: any) 
 // Get user's conversations
 router.get('/conversations', requireAuth, async (req: any, res: any) => {
   try {
-    const currentUser = await User.findById(req.user.id);
+    const currentUser = await User.findById(req.user.id).select('userId contacts blockedUsers').lean();
     if (!currentUser) return res.status(404).json({ ok: false, message: 'User not found' });
 
-    const conversations = await Conversation.find({
-      participants: currentUser.userId,
-      status: { $in: ['accepted', 'pending_one_time'] }
-    });
-
-    const friendIds = currentUser.contacts || [];
-    const blockedUsers = currentUser.blockedUsers || [];
-    const usersWhoBlockedMe = await User.find({ blockedUsers: currentUser.userId }).distinct('userId');
-    const blockedConversationIds = Array.from(new Set([...blockedUsers, ...usersWhoBlockedMe]));
-    const otherUserIds = Array.from(new Set([
-      ...friendIds,
-      ...blockedConversationIds,
-      ...conversations.flatMap(conversation => conversation.participants.filter((id: string) => id !== currentUser.userId))
-    ]));
-    const users = await User.find({ userId: { $in: otherUserIds } }).select('userId username displayName avatar status');
-    const usersById = new Map(users.map(otherUser => [otherUser.userId, otherUser]));
-    const roomIds = Array.from(new Set([
-      ...friendIds.map((friendId: string) => [currentUser.userId, friendId].sort().join('_')),
-      ...blockedConversationIds.map((blockedId: string) => [currentUser.userId, blockedId].sort().join('_')),
-      ...conversations.map(conversation => conversation.roomId)
-    ]));
-    const recentMessages = await Message.find({ roomId: { $in: roomIds } })
-      .sort({ createdAt: -1 })
-      .select('roomId senderId content createdAt readBy')
-      .lean();
-    const latestMessageByRoom = new Map<string, any>();
-    const unreadCountByRoom = new Map<string, number>();
-    recentMessages.forEach(message => {
-      if (!latestMessageByRoom.has(message.roomId)) latestMessageByRoom.set(message.roomId, message);
-      if (message.senderId !== currentUser.userId && (!message.readBy || !message.readBy.includes(currentUser.userId))) {
-        unreadCountByRoom.set(message.roomId, (unreadCountByRoom.get(message.roomId) || 0) + 1);
-      }
-    });
-    const serializeLastMessage = (message: any) => message ? {
-      id: message._id,
-      content: message.content,
-      timestamp: message.createdAt,
-      senderId: message.senderId,
-      readBy: message.readBy,
-      isSystemMessage: message.isSystemMessage,
-      systemType: message.systemType
-    } : null;
-
-    const conversationsWithDetails = conversations.map(conversation => {
-      const otherUserId = conversation.participants.find((id: string) => id !== currentUser.userId);
-      const otherUser = otherUserId ? usersById.get(otherUserId) : null;
-      const lastMessage = latestMessageByRoom.get(conversation.roomId);
-      return {
-        roomId: conversation.roomId,
-        status: conversation.status,
-        isOneTimeMessage: conversation.isOneTimeMessage,
-        initiatedBy: conversation.initiatedBy,
-        otherUser: otherUser ? {
-          userId: otherUser.userId,
-          username: otherUser.username,
-          displayName: otherUser.displayName,
-          avatar: otherUser.avatar,
-          status: otherUser.status
-        } : null,
-        lastMessage: serializeLastMessage(lastMessage),
-        unreadCount: unreadCountByRoom.get(conversation.roomId) || 0,
-        updatedAt: conversation.updatedAt
-      };
-    });
-
-    const includedRooms = new Set(conversations.map(conversation => conversation.roomId));
-    friendIds.forEach((friendId: string) => {
-      const roomId = [currentUser.userId, friendId].sort().join('_');
-      if (includedRooms.has(roomId)) return;
-      const otherUser = usersById.get(friendId);
-      if (!otherUser) return;
-      const lastMessage = latestMessageByRoom.get(roomId);
-      conversationsWithDetails.push({
-        roomId,
-        status: 'accepted',
-        isOneTimeMessage: false,
-        initiatedBy: currentUser.userId,
-        otherUser: {
-          userId: otherUser.userId,
-          username: otherUser.username,
-          displayName: otherUser.displayName,
-          avatar: otherUser.avatar,
-          status: otherUser.status
-        },
-        lastMessage: serializeLastMessage(lastMessage),
-        unreadCount: unreadCountByRoom.get(roomId) || 0,
-        updatedAt: lastMessage?.createdAt || new Date(0)
-      });
-    });
-
-    blockedConversationIds.forEach((blockedId: string) => {
-      const roomId = [currentUser.userId, blockedId].sort().join('_');
-      if (includedRooms.has(roomId)) return;
-      const otherUser = usersById.get(blockedId);
-      if (!otherUser) return;
-      const lastMessage = latestMessageByRoom.get(roomId);
-      conversationsWithDetails.push({
-        roomId,
-        status: 'accepted',
-        isOneTimeMessage: false,
-        initiatedBy: currentUser.userId,
-        otherUser: {
-          userId: otherUser.userId,
-          username: otherUser.username,
-          displayName: otherUser.displayName,
-          avatar: otherUser.avatar,
-          status: otherUser.status
-        },
-        lastMessage: serializeLastMessage(lastMessage),
-        unreadCount: unreadCountByRoom.get(roomId) || 0,
-        updatedAt: lastMessage?.createdAt || new Date(0)
-      });
-    });
-
-    conversationsWithDetails.sort((a, b) => {
-      const aActivity = new Date(a.lastMessage?.timestamp || a.updatedAt).getTime();
-      const bActivity = new Date(b.lastMessage?.timestamp || b.updatedAt).getTime();
-      return bActivity - aActivity;
-    });
-
+    const conversationsWithDetails = await getConversationsForUser(currentUser);
     return res.json({ ok: true, conversations: conversationsWithDetails });
   } catch (error) {
     console.error('Failed to get conversations', error);
@@ -1949,6 +2494,86 @@ router.delete('/favorite-gifs', requireAuth, async (req: any, res: any) => {
   }
 });
 
+// Refresh access token cleanly using refreshToken (without signing user out on expiry)
+router.post('/refresh', async (req: any, res: any) => {
+  try {
+    const incoming = req.body?.refreshToken || req.headers?.authorization?.replace(/^Bearer\s+/i, '');
+    if (!incoming || typeof incoming !== 'string') {
+      return res.status(401).json({ ok: false, message: 'Refresh token is required.' });
+    }
+    const payload = verifyRefreshToken(incoming);
+    if (!payload?.id || !mongoose.isValidObjectId(payload.id)) {
+      return res.status(401).json({ ok: false, message: 'Invalid refresh token.' });
+    }
+    const user = await User.findById(payload.id).select('_id userId username provider role isBanned').lean();
+    if (!user) return res.status(401).json({ ok: false, message: 'User not found.' });
+    if (user.isBanned) return res.status(403).json({ ok: false, message: 'This account is suspended.' });
+
+    const tokenData = {
+      id: String(user._id),
+      userId: user.userId,
+      username: user.username,
+      provider: user.provider,
+      role: (user.role || 'user') as 'user' | 'moderator' | 'admin'
+    };
+    return res.json({
+      ok: true,
+      token: signUserToken(tokenData),
+      refreshToken: signRefreshToken(tokenData)
+    });
+  } catch {
+    return res.status(401).json({ ok: false, message: 'Invalid or expired refresh token.' });
+  }
+});
+
+// Encrypted Key Vault backup endpoints (zero-knowledge encrypted blobs only)
+router.get('/keys/backup', requireAuth, async (req: any, res: any) => {
+  try {
+    const currentUser = await User.findById(req.user.id)
+      .select('publicKey encryptedPrivateKey keySalt recoveryEncryptedPrivateKey recoveryKeySalt')
+      .lean();
+    if (!currentUser) return res.status(404).json({ ok: false, message: 'User not found.' });
+    return res.json({
+      ok: true,
+      publicKey: currentUser.publicKey || null,
+      encryptedPrivateKey: currentUser.encryptedPrivateKey || null,
+      keySalt: currentUser.keySalt || null,
+      recoveryEncryptedPrivateKey: currentUser.recoveryEncryptedPrivateKey || null,
+      recoveryKeySalt: currentUser.recoveryKeySalt || null
+    });
+  } catch (error) {
+    console.error('Failed to fetch encrypted key backup', error);
+    return res.status(500).json({ ok: false, message: 'Failed to fetch encrypted key backup.' });
+  }
+});
+
+router.post('/keys/backup', requireAuth, async (req: any, res: any) => {
+  try {
+    const { publicKey, encryptedPrivateKey, keySalt } = req.body as {
+      publicKey?: string;
+      encryptedPrivateKey?: string;
+      keySalt?: string;
+    };
+    if (!encryptedPrivateKey || !keySalt) {
+      return res.status(400).json({ ok: false, message: 'encryptedPrivateKey and keySalt are required.' });
+    }
+    const currentUser = await User.findById(req.user.id);
+    if (!currentUser) return res.status(404).json({ ok: false, message: 'User not found.' });
+    if (publicKey && !currentUser.publicKey) {
+      currentUser.publicKey = publicKey;
+    } else if (publicKey && req.body?.forceRotate === true) {
+      currentUser.publicKey = publicKey;
+    }
+    currentUser.encryptedPrivateKey = encryptedPrivateKey;
+    currentUser.keySalt = keySalt;
+    await currentUser.save();
+    return res.json({ ok: true, message: 'Encrypted key backup saved.' });
+  } catch (error) {
+    console.error('Failed to store encrypted key backup', error);
+    return res.status(500).json({ ok: false, message: 'Failed to store encrypted key backup.' });
+  }
+});
+
 // Update public key
 router.post('/user/public-key', requireAuth, async (req: any, res: any) => {
   try {
@@ -1960,10 +2585,40 @@ router.post('/user/public-key', requireAuth, async (req: any, res: any) => {
     if (encryptedPrivateKey) currentUser.encryptedPrivateKey = encryptedPrivateKey;
     if (keySalt) currentUser.keySalt = keySalt;
     await currentUser.save();
+
+    try {
+      const io = req.app.get('io') as any;
+      if (io && publicKey) {
+        io.emit('user:public_key_updated', {
+          userId: currentUser.userId,
+          id: currentUser._id.toString(),
+          username: currentUser.username,
+          publicKey: currentUser.publicKey
+        });
+      }
+    } catch {}
+
     return res.json({ ok: true, message: 'Public key updated' });
   } catch (error) {
     console.error('Failed to update public key', error);
     return res.status(500).json({ ok: false, message: 'Failed to update public key' });
+  }
+});
+
+// Activity feed: notes from friends and people who share a Space.
+// Notes only appear while their author is online, idle, or DND.
+router.get('/notes/activity', requireAuth, async (req: any, res: any) => {
+  try {
+    const currentUser = await User.findById(req.user.id).select('userId contacts blockedUsers').lean();
+    if (!currentUser) return res.status(404).json({ ok: false, message: 'User not found' });
+
+    const io = req.app.get('io');
+    const activity = await getActivityUsersForUser(io, currentUser);
+
+    return res.json({ ok: true, users: activity });
+  } catch (error) {
+    console.error('Failed to load note activity', error);
+    return res.status(500).json({ ok: false, message: 'Failed to load activity' });
   }
 });
 
@@ -1973,14 +2628,18 @@ router.get('/user/:userId/note', requireAuth, async (req: any, res: any) => {
     const { userId } = req.params;
     const user = await User.findOne({ userId }).select('note');
     if (!user) return res.status(404).json({ ok: false, message: 'User not found' });
-    
-    // Check if note is expired
-    if (user.note && user.note.expiresAt && new Date() > user.note.expiresAt) {
+
+    if ((user as any).note && isNoteExpired((user as any).note)) {
       user.note = undefined;
       await user.save();
     }
-    
-    return res.json({ ok: true, note: user.note });
+
+    const isSelf = userId === req.user.userId;
+    const io = req.app.get('io');
+    const online = isSelf || isUserOnline(io, userId);
+    const note = getVisibleNote((user as any).note, req.user.userId, userId, online);
+
+    return res.json({ ok: true, note: note || null, visible: Boolean(note), online });
   } catch (error) {
     console.error('Failed to get user note', error);
     return res.status(500).json({ ok: false, message: 'Failed to get user note' });
@@ -1990,50 +2649,64 @@ router.get('/user/:userId/note', requireAuth, async (req: any, res: any) => {
 // Update user's note
 router.post('/user/note', requireAuth, async (req: any, res: any) => {
   try {
-    const { text, song, gif, duration } = req.body;
     const currentUser = await User.findById(req.user.id);
     if (!currentUser) return res.status(404).json({ ok: false, message: 'User not found' });
 
-    // Validate that only two of the three types are present
-    const hasText = text && text.trim();
-    const hasSong = song;
-    const hasGif = gif;
-    const typeCount = [hasText, hasSong, hasGif].filter(Boolean).length;
+    const body = req.body || {};
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 150) : '';
+    const emoji = typeof body.emoji === 'string' ? body.emoji.trim().slice(0, 16) : '';
+    const gif = typeof body.gif === 'string' ? body.gif.trim().slice(0, 2048) : '';
+    const duration = body.duration;
 
-    if (typeCount > 2) {
-      return res.status(400).json({ ok: false, message: 'Note can only contain two of text, song, or GIF' });
-    }
-
-    if (typeCount === 0) {
-      return res.status(400).json({ ok: false, message: 'Note must contain at least one of text, song, or GIF' });
-    }
-
-    // Calculate expiry date
-    let expiresAt: Date | undefined;
-    if (duration !== 'manual') {
-      const now = new Date();
-      switch (duration) {
-        case '1day':
-          expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
-          break;
-        case '3days':
-          expiresAt = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000);
-          break;
-        case '1week':
-          expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-          break;
+    let customEmoji: { name: string; url: string; animated?: boolean; spaceId?: string; spaceName?: string } | undefined;
+    if (body.customEmoji && typeof body.customEmoji === 'object') {
+      const name = typeof body.customEmoji.name === 'string' ? body.customEmoji.name.trim().slice(0, 64) : '';
+      const url = typeof body.customEmoji.url === 'string' ? body.customEmoji.url.trim().slice(0, 2048) : '';
+      if (url && (/^https?:\/\//i.test(url) || url.startsWith('/uploads/'))) {
+        customEmoji = {
+          name,
+          url,
+          animated: Boolean(body.customEmoji.animated),
+          spaceId: typeof body.customEmoji.spaceId === 'string' ? body.customEmoji.spaceId.slice(0, 128) : undefined,
+          spaceName: typeof body.customEmoji.spaceName === 'string' ? body.customEmoji.spaceName.slice(0, 100) : undefined
+        };
       }
     }
 
+    if (!isNoteDuration(duration)) {
+      return res.status(400).json({ ok: false, message: 'Choose a valid note duration.' });
+    }
+
+    if (!text && !emoji && !customEmoji && !gif) {
+      return res.status(400).json({ ok: false, message: 'Add text, an emoji, or a GIF to your note.' });
+    }
+
+    const expiry = buildNoteExpiry(duration, body.customDurationMinutes);
+    if (expiry.error) {
+      return res.status(400).json({ ok: false, message: expiry.error });
+    }
+
     currentUser.note = {
-      text: text?.trim() || '',
-      song,
+      text,
+      emoji,
+      customEmoji,
       gif,
       duration,
-      expiresAt
-    };
+      customDurationMinutes: duration === 'custom' ? Math.round(Number(body.customDurationMinutes)) : undefined,
+      createdAt: new Date(),
+      expiresAt: expiry.expiresAt
+    } as any;
 
     await currentUser.save();
+
+    const io = req.app.get('io');
+    if (io) {
+      io.emit('note:updated', {
+        userId: currentUser.userId,
+        note: currentUser.note
+      });
+    }
+
     return res.json({ ok: true, note: currentUser.note });
   } catch (error) {
     console.error('Failed to update user note', error);
@@ -2049,6 +2722,10 @@ router.delete('/user/note', requireAuth, async (req: any, res: any) => {
 
     currentUser.note = undefined;
     await currentUser.save();
+
+    const io = req.app.get('io');
+    if (io) io.emit('note:deleted', { userId: currentUser.userId });
+
     return res.json({ ok: true, message: 'Note deleted' });
   } catch (error) {
     console.error('Failed to delete user note', error);
@@ -2056,10 +2733,88 @@ router.delete('/user/note', requireAuth, async (req: any, res: any) => {
   }
 });
 
+// React to user's note (default emoji or custom server emoji)
+router.post('/user/:userId/note/react', requireAuth, async (req: any, res: any) => {
+  try {
+    const { userId: targetUserId } = req.params;
+    const { emoji, customEmoji } = req.body;
+    if (!emoji && !customEmoji) {
+      return res.status(400).json({ ok: false, message: 'Emoji or custom emoji required' });
+    }
+
+    const currentUser = await User.findById(req.user.id);
+    if (!currentUser) return res.status(404).json({ ok: false, message: 'Current user not found' });
+
+    const targetUser = await User.findOne({ userId: targetUserId });
+    if (!targetUser || !targetUser.note) {
+      return res.status(404).json({ ok: false, message: 'Note not found or expired' });
+    }
+
+    if (!Array.isArray(targetUser.note.reactions)) {
+      targetUser.note.reactions = [];
+    }
+
+    const existingIndex = targetUser.note.reactions.findIndex(
+      (r: any) => r.userId === currentUser.userId
+    );
+
+    const isSameEmoji = existingIndex >= 0 && (
+      (emoji && targetUser.note.reactions[existingIndex].emoji === emoji) ||
+      (customEmoji && targetUser.note.reactions[existingIndex].customEmoji?.url === customEmoji.url)
+    );
+
+    let myReaction: any = null;
+    if (isSameEmoji) {
+      // Toggle off / remove
+      targetUser.note.reactions.splice(existingIndex, 1);
+    } else {
+      const newReaction = {
+        userId: currentUser.userId,
+        username: currentUser.username,
+        displayName: currentUser.displayName || currentUser.username,
+        avatar: currentUser.avatar || '',
+        emoji: emoji || undefined,
+        customEmoji: customEmoji ? {
+          name: customEmoji.name,
+          url: customEmoji.url,
+          animated: Boolean(customEmoji.animated)
+        } : undefined,
+        createdAt: new Date()
+      };
+      if (existingIndex >= 0) {
+        targetUser.note.reactions[existingIndex] = newReaction as any;
+      } else {
+        targetUser.note.reactions.push(newReaction as any);
+      }
+      myReaction = newReaction;
+    }
+
+    await targetUser.save();
+
+    const io = req.app.get('io');
+    if (io) {
+      io.emit('note:updated', { userId: targetUser.userId });
+    }
+
+    return res.json({
+      ok: true,
+      myReaction,
+      reactionsCount: targetUser.note.reactions.length
+    });
+  } catch (error) {
+    console.error('Failed to react to note', error);
+    return res.status(500).json({ ok: false, message: 'Failed to react to note' });
+  }
+});
+
 // Get user public key
 router.get('/user/:userId/public-key', requireAuth, async (req: any, res: any) => {
   try {
-    const targetUser = await User.findOne({ userId: req.params.userId });
+    const rawId = String(req.params.userId || '').trim();
+    const query = mongoose.isValidObjectId(rawId)
+      ? { $or: [{ userId: rawId }, { _id: rawId }] }
+      : { $or: [{ userId: rawId }, { username: rawId }] };
+    const targetUser = await User.findOne(query);
     if (!targetUser || !targetUser.publicKey) return res.status(404).json({ ok: false, message: 'Public key not found' });
     return res.json({ ok: true, publicKey: targetUser.publicKey });
   } catch (error) {

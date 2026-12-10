@@ -15,6 +15,7 @@ import { canAccessSpaceRoom, canReadSpaceChannel, getCategoryAncestors, getSpace
 import { SpaceAuditLog } from '../models/SpaceAuditLog';
 import { SpaceWebhook } from '../models/SpaceWebhook';
 import { handleNikoMemberJoin } from './niko';
+import { getVisibleNote, isUserOnline } from '../utils/notes';
 
 const router = express.Router();
 const permissionMask = Object.values(SPACE_PERMISSIONS).reduce((all, bit) => all | bit, 0);
@@ -22,7 +23,7 @@ const discoveryCategories = ['Gaming', 'Music', 'Education', 'Science', 'Enterta
 const makeInviteCode = () => randomBytes(9).toString('base64url');
 const assetUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024, files: 1 }
+  limits: { fileSize: 100 * 1024 * 1024, files: 1 }
 }).single('file');
 const EMOJI_FILE_LIMIT = 256 * 1024;
 const STICKER_FILE_LIMIT = 512 * 1024;
@@ -129,7 +130,9 @@ const canManageRole = (space: any, userId: string, targetRole: ISpaceRole) => {
 
 router.get('/me', requireAuth, async (req: any, res: any) => {
   try {
-    const spaces = await Space.find({ 'members.userId': req.user.userId }).select('name description icon banner ownerId members roles categories channels isPublic discoveryCategory discoveryTags createdAt');
+    const spaces = await Space.find({ 'members.userId': req.user.userId })
+      .select('name description icon banner ownerId members roles categories channels isPublic discoveryCategory discoveryTags createdAt')
+      .lean();
     return res.json({ ok: true, spaces: spaces.map(space => serializeSpace(space)) });
   } catch (error) {
     console.error('Failed to fetch Spaces', error);
@@ -139,7 +142,9 @@ router.get('/me', requireAuth, async (req: any, res: any) => {
 
 router.get('/assets/available', requireAuth, async (req: any, res: any) => {
   try {
-    const spaces = await Space.find({ 'members.userId': req.user.userId }).select('name icon isPublic inviteCode emojis stickers');
+    const spaces = await Space.find({ 'members.userId': req.user.userId })
+      .select('name icon isPublic inviteCode emojis stickers')
+      .lean();
     const emojis = spaces.flatMap(space => space.emojis.map(asset => ({
       id: asset.id,
       name: asset.name,
@@ -254,6 +259,66 @@ router.get('/explore', requireAuth, async (req: any, res: any) => {
       const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const search = new RegExp(escapedQuery, 'i');
       filter.$or = [{ name: search }, { description: search }, { discoveryTags: search }];
+    }
+
+    // Auto-seed starter featured public spaces if no public spaces exist
+    const totalPublic = await Space.countDocuments({ isPublic: true });
+    if (totalPublic === 0 && !query && !category) {
+      const seedSpaces = [
+        {
+          name: 'MINECRAFT',
+          description: 'The official Minecraft Space community! Build, explore, and share survival tips.',
+          category: 'Gaming',
+          tags: ['gaming', 'minecraft', 'survival', 'builds'],
+          banner: 'https://images.unsplash.com/photo-1627856013091-fed6e4e30025?w=1200&q=80',
+          icon: 'https://images.unsplash.com/photo-1542751371-adc38448a05e?w=200&q=80',
+        },
+        {
+          name: 'Midjourney Creators',
+          description: 'The community for AI art, prompts, and visual inspiration where your imagination is the only limit.',
+          category: 'Art & Design',
+          tags: ['art', 'ai', 'design', 'prompts'],
+          banner: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=1200&q=80',
+          icon: 'https://images.unsplash.com/photo-1579783900882-c0d3dad7b119?w=200&q=80',
+        },
+        {
+          name: 'Lofi & Chill Lounge',
+          description: 'Relax, study, or code to chill beats. 24/7 lo-fi music discussions and hangout.',
+          category: 'Music',
+          tags: ['music', 'lofi', 'chill', 'study'],
+          banner: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=1200&q=80',
+          icon: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=200&q=80',
+        },
+        {
+          name: 'Tech & Code Lab',
+          description: 'Open discussions about web development, open-source projects, and new technology.',
+          category: 'Technology',
+          tags: ['coding', 'tech', 'developers', 'opensource'],
+          banner: 'https://images.unsplash.com/photo-1526374965328-7f61d4dc18c5?w=1200&q=80',
+          icon: 'https://images.unsplash.com/photo-1555066931-4365d14bab8c?w=200&q=80',
+        }
+      ];
+
+      for (const item of seedSpaces) {
+        await Space.create({
+          name: item.name,
+          description: item.description,
+          ownerId: req.user.userId,
+          isPublic: true,
+          discoveryCategory: item.category,
+          discoveryTags: item.tags,
+          banner: item.banner,
+          icon: item.icon,
+          members: [{ userId: req.user.userId, role: 'owner', joinedAt: new Date() }],
+          categories: [{ id: 'general-cat', name: 'Welcome & General', position: 0, permissionOverwrites: [] }],
+          channels: [
+            { id: 'welcome', categoryId: 'general-cat', name: 'welcome', type: 'text', topic: 'Welcome to the space!', position: 0, isPrivate: false, permissionOverwrites: [] },
+            { id: 'general', categoryId: 'general-cat', name: 'general', type: 'text', topic: 'General community chat', position: 1, isPrivate: false, permissionOverwrites: [] },
+            { id: 'lounge', categoryId: 'general-cat', name: 'Lounge', type: 'voice', topic: 'Voice hangout', position: 2, isPrivate: false, permissionOverwrites: [] }
+          ],
+          roles: [{ id: 'everyone', name: '@everyone', permissions: 104324161, color: '#99aab5', position: 0, isDefault: true }]
+        });
+      }
     }
     const spaces = await Space.find(filter)
       .select('name description icon banner members.userId channels.id discoveryCategory discoveryTags createdAt')
@@ -443,7 +508,8 @@ router.get('/:id', requireAuth, async (req: any, res: any) => {
     if (!space) return res.status(404).json({ ok: false, message: 'Space not found' });
     if (!getSpaceMember(space, req.user.userId)) return res.status(403).json({ ok: false, message: 'You are not a member of this Space' });
     const memberIds = space.members.map(member => member.userId);
-    const users = await User.find({ userId: { $in: memberIds } }).select('userId username displayName avatar publicKey banner bio pronouns status createdAt badges memberNumber themeGradient activity connections');
+    const users = await User.find({ userId: { $in: memberIds } }).select('userId username displayName avatar publicKey banner bio pronouns status createdAt badges memberNumber themeGradient note connections');
+    const io = req.app.get('io');
     const data = serializeSpace(space);
     data.members = data.members.map((member: any) => {
       const user = users.find(item => item.userId === member.userId);
@@ -453,6 +519,8 @@ router.get('/:id', requireAuth, async (req: any, res: any) => {
           const { accessToken, refreshToken, ...safe } = c.toObject ? c.toObject() : c;
           return safe;
         });
+      const online = user ? (user.userId === req.user.userId || isUserOnline(io, user.userId)) : false;
+      const visibleNote = user?.note ? getVisibleNote(user.note, req.user.userId, user.userId, online) : undefined;
       return {
         ...member,
         username: user?.username,
@@ -463,7 +531,7 @@ router.get('/:id', requireAuth, async (req: any, res: any) => {
         bio: user?.bio,
         pronouns: user?.pronouns,
         status: user?.status,
-        activity: user?.activity,
+        note: visibleNote,
         connections: safeConnections,
         accountCreatedAt: user?.createdAt,
         badges: user?.badges,

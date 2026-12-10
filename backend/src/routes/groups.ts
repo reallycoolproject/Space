@@ -8,37 +8,36 @@ const router = express.Router();
 // Get user's group chats
 router.get('/me', requireAuth, async (req: any, res: any) => {
   try {
-    const currentUser = await User.findById(req.user.id);
-    if (!currentUser) return res.status(404).json({ ok: false, message: 'User not found' });
+    const groups = await GroupChat.find({ 'members.userId': req.user.userId }).lean();
+    if (groups.length === 0) {
+      return res.json({ ok: true, groups: [] });
+    }
 
-    const groups = await GroupChat.find({ 'members.userId': currentUser.userId });
+    const allMemberIds = Array.from(
+      new Set(groups.flatMap(g => (g.members || []).map(m => m.userId)).filter(Boolean))
+    );
+    const users = allMemberIds.length > 0
+      ? await User.find({ userId: { $in: allMemberIds } })
+          .select('username displayName avatar publicKey userId badges memberNumber')
+          .lean()
+      : [];
+    const usersById = new Map(users.map(u => [u.userId, u]));
 
-    // Populate member details for each group
-    const populatedGroups = await Promise.all(
-      groups.map(async (group) => {
-        const memberUserIds = group.members.map(m => m.userId);
-        const users = await User.find({ userId: { $in: memberUserIds } }).select('username displayName avatar publicKey userId badges memberNumber');
-
-        const membersWithDetails = group.members.map(member => {
-          const memberData = (member as any).toObject();
-          const user = users.find(u => u.userId === memberData.userId);
-          return {
-            ...memberData,
-            username: user?.username,
-            displayName: user?.displayName,
-            avatar: user?.avatar,
-            publicKey: user?.publicKey,
-            badges: user?.badges || [],
-            memberNumber: user?.memberNumber
-          };
-        });
-
+    const populatedGroups = groups.map(group => ({
+      ...group,
+      members: (group.members || []).map(member => {
+        const u = usersById.get(member.userId);
         return {
-          ...group.toObject(),
-          members: membersWithDetails
+          ...member,
+          username: u?.username,
+          displayName: u?.displayName,
+          avatar: u?.avatar,
+          publicKey: u?.publicKey,
+          badges: u?.badges || [],
+          memberNumber: u?.memberNumber
         };
       })
-    );
+    }));
 
     return res.json({ ok: true, groups: populatedGroups });
   } catch (err) {

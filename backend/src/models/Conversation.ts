@@ -20,4 +20,6 @@ const conversationSchema = new Schema<IConversation>({
   isOneTimeMessage: { type: Boolean, default: true }
 }, { timestamps: true });
 
+conversationSchema.index({ participants: 1, status: 1 });
+
 export const Conversation = mongoose.model<IConversation>('Conversation', conversationSchema);
