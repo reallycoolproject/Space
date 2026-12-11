@@ -83,6 +83,7 @@ enum class MainSheet {
     MEMBER_PROFILE,
     REPORT_USER,
     KEY_VAULT_SYNC,
+    SAVED_MESSAGES,
 }
 
 object PayloadCodec {

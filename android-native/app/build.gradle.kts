@@ -4,14 +4,16 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val resolvedSpaceSdk = (project.findProperty("spaceSdk") as String?)?.toIntOrNull() ?: 36
+
 android {
     namespace = "app.space.mobile"
-    compileSdk = 36
+    compileSdk = resolvedSpaceSdk
 
     defaultConfig {
         applicationId = "app.space.mobile"
         minSdk = 26
-        targetSdk = 36
+        targetSdk = resolvedSpaceSdk
         versionCode = 1
         versionName = "1.0.0"
 
@@ -76,6 +78,7 @@ dependencies {
 
     // Media & Native Voice/Video Calls via LiveKit
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("io.coil-kt:coil-gif:2.7.0")
     implementation("io.livekit:livekit-android:2.14.0")
 
     // Mandatory JNA binding runtime for Mozilla UniFFI (space_core.so)

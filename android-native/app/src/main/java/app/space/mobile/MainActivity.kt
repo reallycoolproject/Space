@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import app.space.mobile.ui.SpaceViewModel
 import app.space.mobile.ui.screens.AuthScreen
 import app.space.mobile.ui.screens.MainWorkspaceScreen
+import app.space.mobile.ui.screens.OnboardingModal
 import app.space.mobile.ui.sheets.SpaceFeatureSheetHost
 import app.space.mobile.ui.theme.FrutigerBackdrop
 import app.space.mobile.ui.theme.LocalSpacePalette
@@ -91,6 +92,9 @@ class MainActivity : ComponentActivity() {
                             socketConnected = socketConnected,
                             vm = viewModel,
                         )
+                        if (state.user != null && !state.user!!.hasCompletedOnboarding && !state.needsKeyUnlock) {
+                            OnboardingModal(state = state, vm = viewModel)
+                        }
                     }
                 }
                 SpaceFeatureSheetHost(state = state, vm = viewModel)

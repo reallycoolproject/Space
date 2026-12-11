@@ -166,6 +166,9 @@ interface SpaceApiService {
     @POST("/api/auth/forgot-password/reset")
     suspend fun resetWithRecovery(@Body body: Map<String, String>): ApiBasicResponse
 
+    @DELETE("/api/auth/account")
+    suspend fun deleteAccount(): ApiBasicResponse
+
     @POST("/api/auth/onboarding/complete")
     suspend fun completeOnboarding(@Body body: Map<String, @JvmSuppressWildcards Any?>): AuthResponse
 
@@ -204,6 +207,9 @@ interface SpaceApiService {
 
     @POST("/api/auth/user/{userId}/note/react")
     suspend fun reactToNote(@Path("userId") userId: String, @Body body: Map<String, @JvmSuppressWildcards Any?>): ApiBasicResponse
+
+    @GET("/api/auth/user/{userId}/public-key")
+    suspend fun getUserPublicKey(@Path("userId") userId: String): PublicKeyResponse
 
     @GET("/api/auth/search")
     suspend fun searchUsers(@Query("q") q: String): SearchUsersResponse
@@ -292,11 +298,23 @@ interface SpaceApiService {
     @PATCH("/api/notifications/read-all")
     suspend fun markAllNotificationsRead(): ApiBasicResponse
 
+    @GET("/api/pins/channel")
+    suspend fun getChannelPins(@Query("roomId") roomId: String): ChannelPinsResponse
+
     @POST("/api/pins/channel")
     suspend fun pinChannelMessage(@Body body: Map<String, @JvmSuppressWildcards Any?>): ApiBasicResponse
 
+    @DELETE("/api/pins/channel/{messageId}")
+    suspend fun deleteChannelPin(@Path("messageId") messageId: String): ApiBasicResponse
+
+    @GET("/api/pins/private")
+    suspend fun getSavedMessages(@Query("kind") kind: String? = null): SavedMessagesResponse
+
     @POST("/api/pins/private")
     suspend fun savePrivatePinOrStar(@Body body: Map<String, @JvmSuppressWildcards Any?>): ApiBasicResponse
+
+    @DELETE("/api/pins/private/{messageId}")
+    suspend fun deleteSavedMessage(@Path("messageId") messageId: String, @Query("kind") kind: String): ApiBasicResponse
 
     @POST("/api/get-token")
     suspend fun getLiveKitToken(@Body body: Map<String, String>): LiveKitTokenResponse

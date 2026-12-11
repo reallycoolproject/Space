@@ -51,12 +51,35 @@ data class BadgeDto(
     val memberNumber: Int? = null
 )
 
+data class NoteCustomEmojiDto(
+    val name: String? = null,
+    val url: String? = null,
+    val animated: Boolean = false,
+    val spaceId: String? = null,
+    val spaceName: String? = null
+)
+
+data class NoteReactionDto(
+    val userId: String = "",
+    val username: String = "",
+    val displayName: String? = null,
+    val avatar: String? = null,
+    val emoji: String? = null,
+    val customEmoji: NoteCustomEmojiDto? = null,
+    val createdAt: String? = null
+)
+
 data class UserNoteDto(
     val text: String? = null,
     val emoji: String? = null,
+    val customEmoji: NoteCustomEmojiDto? = null,
     val gif: String? = null,
     val duration: String? = null,
-    val createdAt: String? = null
+    val customDurationMinutes: Int? = null,
+    val createdAt: String? = null,
+    val expiresAt: String? = null,
+    val reactions: List<NoteReactionDto> = emptyList(),
+    val myReaction: NoteReactionDto? = null
 )
 
 data class UserDto(
@@ -164,6 +187,7 @@ data class SpaceMemberDto(
     val avatar: String? = null,
     val nickname: String? = null,
     val status: String? = null,
+    val publicKey: String? = null,
     val roleIds: List<String>? = null,
     val timeoutUntil: String? = null
 )
@@ -220,7 +244,50 @@ data class BootstrapResponse(
     val blockedUsers: List<UserDto>? = null,
     val notifications: List<NotificationDto>? = null,
     val conversations: List<ConversationDto>? = null,
+    val starredMessages: List<SavedMessageDto>? = null,
     val me: UserDto? = null
+)
+
+data class SavedMessageDto(
+    val id: String = "",
+    val messageId: String = "",
+    val roomId: String = "",
+    val kind: String = "",
+    val preview: String? = null,
+    val senderId: String? = null,
+    val senderName: String? = null,
+    val roomLabel: String? = null,
+    val spaceId: String? = null,
+    val channelId: String? = null,
+    val threadId: String? = null,
+    val messageCreatedAt: String? = null,
+    val createdAt: String? = null,
+)
+
+data class SavedMessagesResponse(
+    val ok: Boolean = false,
+    val items: List<SavedMessageDto>? = null,
+    val message: String? = null,
+)
+
+data class ChannelPinDto(
+    val id: String = "",
+    val messageId: String = "",
+    val roomId: String = "",
+    val spaceId: String? = null,
+    val channelId: String? = null,
+    val preview: String? = null,
+    val senderId: String? = null,
+    val senderName: String? = null,
+    val pinnedByName: String? = null,
+    val messageCreatedAt: String? = null,
+    val pinnedAt: String? = null,
+)
+
+data class ChannelPinsResponse(
+    val ok: Boolean = false,
+    val pins: List<ChannelPinDto>? = null,
+    val message: String? = null,
 )
 
 data class SpaceDetailResponse(
@@ -245,6 +312,12 @@ data class SendMessageResponse(
 data class SearchUsersResponse(
     val ok: Boolean = false,
     val users: List<UserDto>? = null
+)
+
+data class PublicKeyResponse(
+    val ok: Boolean = false,
+    val publicKey: String? = null,
+    val message: String? = null
 )
 
 data class ExploreSpacesResponse(

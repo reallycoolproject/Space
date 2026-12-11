@@ -7,6 +7,7 @@ import app.space.mobile.data.network.UserDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.space_core.CachedMessageRow
+import uniffi.space_core.EscrowedKeyBundle
 import uniffi.space_core.ProbeServerResult
 import uniffi.space_core.cacheMessages
 import uniffi.space_core.canonicalDmRoomId
@@ -177,6 +178,15 @@ class CryptoVaultRepository(
                     ?: error("No unlocked private key on this device.")
                 exportEncryptedKeyBundle(priv, recoveryPin?.takeIf { it.isNotBlank() })
             }
+        }
+
+    fun encryptPrivateKeyBackup(userId: String, password: String): Result<EscrowedKeyBundle> =
+        runCatching {
+            val priv = tokenManager.getPrivateKey(userId)
+                ?: error("Unlock your E2EE key on this device before changing your password.")
+            val pub = tokenManager.getPublicKey(userId)
+                ?: error("Account public key is missing on this device.")
+            encryptPrivateKeyForBackup(priv, pub, password)
         }
 
     suspend fun savePasswordEscrowBackup(userId: String, password: String): Result<Unit> =

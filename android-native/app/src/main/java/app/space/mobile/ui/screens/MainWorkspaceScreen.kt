@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -43,6 +44,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Close
@@ -56,6 +58,7 @@ import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tag
@@ -475,6 +478,9 @@ private fun LeftNavigationPane(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(onClick = { vm.openSavedMessages() }, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.Bookmark, contentDescription = "Saved Messages", tint = p.accentSecondary, modifier = Modifier.size(19.dp))
+                    }
                     IconButton(onClick = { vm.openSheet(MainSheet.FRIENDS_HUB) }, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Rounded.People, contentDescription = "Friends", tint = p.textPrimary, modifier = Modifier.size(19.dp))
                     }
@@ -577,9 +583,20 @@ private fun LeftNavigationPane(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         val noteOwners = buildList {
                             if (me != null) add(me)
-                            addAll(state.friends.filter { !it.note?.text.isNullOrBlank() || it.userId != me?.userId })
+                            addAll(
+                                state.friends.filter { u ->
+                                    val n = u.note
+                                    n != null && (
+                                        !n.text.isNullOrBlank() ||
+                                            !n.emoji.isNullOrBlank() ||
+                                            !n.gif.isNullOrBlank() ||
+                                            !n.customEmoji?.url.isNullOrBlank()
+                                        )
+                                }
+                            )
                         }.distinctBy { it.userId }
                         items(noteOwners, key = { "note_${it.userId}" }) { u ->
+                            val note = u.note
                             AeroGlassCard(
                                 padding = PaddingValues(8.dp),
                                 shape = RoundedCornerShape(14.dp),
@@ -604,12 +621,39 @@ private fun LeftNavigationPane(
                                 }
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "${u.note?.emoji ?: ""} ${u.note?.text ?: u.customActivity ?: "Share a note"}".trim(),
+                                    text = when {
+                                        note == null -> u.customActivity ?: "Share a note"
+                                        !note.text.isNullOrBlank() -> "${note.emoji.orEmpty()} ${note.text}".trim()
+                                        !note.gif.isNullOrBlank() -> "Shared a GIF"
+                                        else -> note.emoji ?: "Shared a note"
+                                    },
                                     color = p.textSecondary,
                                     fontSize = 11.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                if (!note?.gif.isNullOrBlank()) {
+                                    Spacer(Modifier.height(5.dp))
+                                    AsyncImage(
+                                        model = note?.gif,
+                                        contentDescription = "Note GIF",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(64.dp)
+                                            .clip(RoundedCornerShape(9.dp)),
+                                    )
+                                }
+                                if (note != null && u.userId != me?.userId) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = "❤️ ${note.reactions.size}".trim(),
+                                        color = p.accent,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.clickable { vm.reactToNote(u.userId, "❤️") },
+                                    )
+                                }
                             }
                         }
                     }
@@ -823,6 +867,20 @@ private fun CenterChatPane(
         mutableStateOf(state.editingMessage?.decoded?.text ?: "")
     }
     var showMediaTray by remember { mutableStateOf(false) }
+    val feedState = rememberLazyListState()
+    val jumpTargetId = state.pendingJumpMessageId
+    LaunchedEffect(jumpTargetId, state.messages.size, state.isLoadingMessages) {
+        if (!jumpTargetId.isNullOrBlank()) {
+            val index = state.messages.indexOfFirst { it.id == jumpTargetId }
+            if (index >= 0) {
+                feedState.scrollToItem(index)
+                kotlinx.coroutines.delay(1600)
+                vm.consumeJumpTarget()
+            } else if (!state.isLoadingMessages) {
+                vm.consumeJumpTarget()
+            }
+        }
+    }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
@@ -883,6 +941,11 @@ private fun CenterChatPane(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (state.activeRoom is ActiveRoomTarget.SpaceChannel) {
+                    IconButton(onClick = { vm.openSavedMessages() }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.PushPin, contentDescription = "Pinned Messages", tint = p.accentSecondary)
+                    }
                 }
                 if (state.activeRoom != null) {
                     IconButton(onClick = { vm.startVoiceCall(withVideo = false) }, modifier = Modifier.size(36.dp)) {
@@ -945,6 +1008,7 @@ private fun CenterChatPane(
                 }
             } else {
                 LazyColumn(
+                    state = feedState,
                     reverseLayout = true,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -955,6 +1019,7 @@ private fun CenterChatPane(
                             msg = msg,
                             isMine = msg.senderId == state.user?.userId,
                             serverUrl = state.serverUrl,
+                            highlighted = state.pendingJumpMessageId == msg.id,
                             onLongPress = { vm.openMessageActions(msg) },
                             onReact = { emoji -> vm.reactToMessage(msg.id, emoji) },
                         )
@@ -1111,6 +1176,7 @@ private fun MessageRowItem(
     msg: ChatMessageUi,
     isMine: Boolean,
     serverUrl: String,
+    highlighted: Boolean = false,
     onLongPress: () -> Unit,
     onReact: (String) -> Unit,
 ) {
@@ -1123,7 +1189,11 @@ private fun MessageRowItem(
     AeroGlassCard(
         padding = PaddingValues(11.dp),
         shape = RoundedCornerShape(16.dp),
-        borderColor = if (isMine) p.accent.copy(alpha = 0.55f) else p.glassBorder,
+        borderColor = when {
+            highlighted -> p.accentSecondary
+            isMine -> p.accent.copy(alpha = 0.55f)
+            else -> p.glassBorder
+        },
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(

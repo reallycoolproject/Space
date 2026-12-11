@@ -1,6 +1,10 @@
 build/
+app/build/
 .gradle/
+.kotlin/
 src/main/jniLibs/
 src/main/java/uniffi/
+app/src/main/jniLibs/
+app/src/main/java/uniffi/
 *.iml
 local.properties

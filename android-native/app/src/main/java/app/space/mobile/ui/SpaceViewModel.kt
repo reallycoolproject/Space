@@ -10,6 +10,7 @@ import app.space.mobile.calls.SpaceCallManager
 import app.space.mobile.data.auth.TokenManager
 import app.space.mobile.data.crypto.CryptoVaultRepository
 import app.space.mobile.data.crypto.VaultSyncResult
+import app.space.mobile.data.network.ChannelPinDto
 import app.space.mobile.data.network.ConversationDto
 import app.space.mobile.data.network.GroupDto
 import app.space.mobile.data.network.MessageDto
@@ -17,6 +18,7 @@ import app.space.mobile.data.network.MessageRequestDto
 import app.space.mobile.data.network.NetworkModule
 import app.space.mobile.data.network.NotificationDto
 import app.space.mobile.data.network.ReactionDto
+import app.space.mobile.data.network.SavedMessageDto
 import app.space.mobile.data.network.SpaceChannelDto
 import app.space.mobile.data.network.SpaceDto
 import app.space.mobile.data.network.SpaceMemberDto
@@ -91,6 +93,13 @@ data class SpaceUiState(
     val reportTargetUser: UserDto? = null,
     val uploadingMedia: Boolean = false,
     val activeSheet: MainSheet = MainSheet.NONE,
+    val savedMessages: List<SavedMessageDto> = emptyList(),
+    val channelPins: List<ChannelPinDto> = emptyList(),
+    val pendingJumpMessageId: String? = null,
+    val generatedRecoveryKey: String? = null,
+    val onboardingAvatarUrl: String? = null,
+    val onboardingBusy: Boolean = false,
+    val onboardingError: String? = null,
     val bannerMessage: String? = null,
 )
 
@@ -122,7 +131,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
     private fun currentRoomId(): String? = when (val room = _state.value.activeRoom) {
         is ActiveRoomTarget.DirectMessage -> room.roomId
         is ActiveRoomTarget.GroupChat -> room.groupId
-        is ActiveRoomTarget.SpaceChannel -> "${room.spaceId}:${room.channelId}"
+        is ActiveRoomTarget.SpaceChannel -> "space:${room.spaceId}:${room.channelId}"
         null -> null
     }
 
@@ -165,6 +174,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
                     is SocketEvent.MessageReceived -> handleIncomingSocketMessage(event.payload)
                     is SocketEvent.MessageEdited -> handleMessageEdited(event.payload)
                     is SocketEvent.MessageDeleted -> handleMessageDeleted(event.payload)
+                    is SocketEvent.MessageReacted -> handleMessageReacted(event.payload)
                     is SocketEvent.NotificationNew -> refreshBootstrap()
                     is SocketEvent.TypingIndicator -> {
                         val room = event.payload.optString("roomId")
@@ -184,6 +194,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     is SocketEvent.FriendRequestReceived, is SocketEvent.FriendListChanged -> refreshBootstrap()
+                    is SocketEvent.NoteUpdated, is SocketEvent.NoteDeleted -> refreshBootstrap()
                     is SocketEvent.SpaceOrGroupUpdated -> {
                         refreshBootstrap()
                         _state.value.activeSpaceDetail?.stableId?.takeIf { it.isNotBlank() }?.let { selectSpace(it) }
@@ -271,6 +282,28 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
         val msgId = obj.optString("messageId").ifBlank { obj.optString("id") }
         _state.update { st ->
             st.copy(messages = st.messages.filterNot { it.id == msgId })
+        }
+    }
+
+    private fun handleMessageReacted(obj: JSONObject) {
+        val msgId = obj.optString("messageId")
+        if (msgId.isBlank()) return
+        val reactions = mutableListOf<ReactionDto>()
+        val arr = obj.optJSONArray("reactions")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val r = arr.optJSONObject(i) ?: continue
+                reactions += ReactionDto(
+                    emoji = r.optString("emoji"),
+                    userId = r.optString("userId"),
+                    username = r.optString("username"),
+                )
+            }
+        }
+        _state.update { st ->
+            st.copy(messages = st.messages.map { m ->
+                if (m.id == msgId) m.copy(reactions = reactions) else m
+            })
         }
     }
 
@@ -491,15 +524,62 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun completeOnboarding(displayName: String, bio: String, themeId: String) {
-        setTheme(themeId)
-        viewModelScope.launch {
+    fun uploadOnboardingAvatar(uri: android.net.Uri) {
+        val me = _state.value.user ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.update { it.copy(onboardingBusy = true, onboardingError = null) }
             runCatching {
-                api.completeOnboarding(mapOf("displayName" to displayName, "bio" to bio, "theme" to themeId))
+                val resolver = getApplication<Application>().contentResolver
+                val mime = resolver.getType(uri) ?: "image/jpeg"
+                val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("Could not read the selected image")
+                require(bytes.size <= 100 * 1024 * 1024) { "Image exceeds the 100MB limit" }
+                val part = MultipartBody.Part.createFormData(
+                    "file",
+                    "avatar_${me.userId}.jpg",
+                    bytes.toRequestBody(mime.toMediaType()),
+                )
+                val up = api.uploadFile(part)
+                up.url ?: up.fileUrl ?: error(up.message ?: "Upload failed")
+            }.onSuccess { url ->
+                _state.update { it.copy(onboardingAvatarUrl = url, onboardingBusy = false) }
+            }.onFailure { err ->
+                _state.update { it.copy(onboardingBusy = false, onboardingError = err.message ?: "Image upload failed") }
+            }
+        }
+    }
+
+    fun completeOnboarding(displayName: String) {
+        val clean = displayName.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            _state.update { it.copy(onboardingBusy = true, onboardingError = null) }
+            runCatching {
+                api.completeOnboarding(
+                    mapOf(
+                        "displayName" to clean,
+                        "avatar" to _state.value.onboardingAvatarUrl,
+                    )
+                )
             }.onSuccess { res ->
-                if (res.ok && res.user != null) {
-                    _state.update { it.copy(user = res.user) }
+                if (res.ok) {
+                    _state.update { state ->
+                        state.copy(
+                            user = (res.user ?: state.user)?.copy(
+                                displayName = clean,
+                                avatar = state.onboardingAvatarUrl ?: state.user?.avatar,
+                                hasCompletedOnboarding = true,
+                            ),
+                            onboardingBusy = false,
+                            onboardingError = null,
+                        )
+                    }
+                    refreshBootstrap()
+                } else {
+                    _state.update { it.copy(onboardingBusy = false, onboardingError = res.message ?: "Could not complete setup") }
                 }
+            }.onFailure { err ->
+                _state.update { it.copy(onboardingBusy = false, onboardingError = err.message ?: "Could not complete setup") }
             }
         }
     }
@@ -566,6 +646,59 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun generateRecoveryKey() {
+        val me = _state.value.user ?: return
+        viewModelScope.launch(Dispatchers.Default) {
+            val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+            val random = java.security.SecureRandom()
+            val raw = (1..24).map { alphabet[random.nextInt(alphabet.length)] }.joinToString("")
+            val recoveryKey = raw.chunked(4).joinToString("-")
+            val escrow = vault.encryptPrivateKeyBackup(me.userId, recoveryKey).getOrElse { err ->
+                _state.update { it.copy(bannerMessage = err.message ?: "Unlock your E2EE key first") }
+                return@launch
+            }
+            runCatching {
+                api.saveRecoveryKey(
+                    mapOf(
+                        "recoveryKey" to recoveryKey,
+                        "recoveryEncryptedPrivateKey" to escrow.encryptedPrivateKeyB64,
+                        "recoveryKeySalt" to escrow.keySalt,
+                    )
+                )
+            }.onSuccess { res ->
+                if (res.ok) {
+                    _state.update {
+                        it.copy(
+                            generatedRecoveryKey = recoveryKey,
+                            bannerMessage = "Recovery key generated — store it somewhere safe",
+                        )
+                    }
+                } else {
+                    _state.update { it.copy(bannerMessage = res.message ?: "Could not save recovery key") }
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(bannerMessage = err.message ?: "Could not save recovery key") }
+            }
+        }
+    }
+
+    fun deleteAccount() {
+        viewModelScope.launch {
+            runCatching { api.deleteAccount() }
+                .onSuccess { res ->
+                    if (res.ok) {
+                        logout()
+                        _state.update { it.copy(authNotice = "Your Space account and encrypted data were deleted.") }
+                    } else {
+                        _state.update { it.copy(bannerMessage = res.message ?: "Could not delete account") }
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(bannerMessage = err.message ?: "Could not delete account") }
+                }
+        }
+    }
+
     fun logout() {
         socketManager.disconnect()
         callManager.endCall()
@@ -617,6 +750,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
                 blockedUsers = res.blockedUsers.orEmpty(),
                 notifications = res.notifications.orEmpty(),
                 spaceFolders = folders,
+                savedMessages = res.starredMessages ?: st.savedMessages,
             )
         }
     }
@@ -700,7 +834,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openSpaceChannel(space: SpaceDto, channel: SpaceChannelDto) {
         if (channel.type == "voice") {
-            startVoiceCall(withVideo = false, overrideRoom = "${space.stableId}:${channel.id}", overrideLabel = "#${channel.name}")
+            startVoiceCall(withVideo = false, overrideRoom = "space:${space.stableId}:${channel.id}", overrideLabel = "#${channel.name}")
             return
         }
         openRoomTarget(
@@ -720,7 +854,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
         val newRoomId = when (target) {
             is ActiveRoomTarget.DirectMessage -> target.roomId
             is ActiveRoomTarget.GroupChat -> target.groupId
-            is ActiveRoomTarget.SpaceChannel -> "${target.spaceId}:${target.channelId}"
+            is ActiveRoomTarget.SpaceChannel -> "space:${target.spaceId}:${target.channelId}"
         }
         val myId = _state.value.user?.userId.orEmpty()
 
@@ -812,7 +946,10 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
         }
         val plaintextJson = PayloadCodec.encodeTextPayload(text = text.trim(), gifUrl = gifUrl)
         viewModelScope.launch {
-            val encrypted = encryptForRoom(room, me.userId, plaintextJson)
+            val encrypted = runCatching { encryptForRoom(room, me.userId, plaintextJson) }.getOrElse { err ->
+                _state.update { it.copy(bannerMessage = err.message ?: "Could not encrypt this message") }
+                return@launch
+            }
             val roomId = currentRoomId() ?: return@launch
             val replyId = _state.value.replyingTo?.id
             runCatching {
@@ -885,8 +1022,28 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
         val myPub = tokenManager.getPublicKey(myId) ?: _state.value.user?.publicKey
         return when (room) {
             is ActiveRoomTarget.DirectMessage -> {
-                if (!myPub.isNullOrBlank()) vault.encryptDm(plaintextJson, myPub, room.peerPublicKey)
-                else plaintextJson
+                val cachedPeerKey = room.peerPublicKey?.takeIf { it.isNotBlank() }
+                val peerKey = cachedPeerKey ?: runCatching {
+                    api.getUserPublicKey(room.peerUserId).publicKey
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                if (cachedPeerKey == null && peerKey != null) {
+                    _state.update { st ->
+                        val active = st.activeRoom
+                        if (active is ActiveRoomTarget.DirectMessage && active.roomId == room.roomId) {
+                            st.copy(
+                                activeRoom = active.copy(peerPublicKey = peerKey),
+                                friends = st.friends.map { friend ->
+                                    if (friend.userId == room.peerUserId) friend.copy(publicKey = peerKey) else friend
+                                },
+                            )
+                        } else {
+                            st
+                        }
+                    }
+                }
+                if (myPub.isNullOrBlank()) error("Your E2EE key is locked. Unlock the key vault first.")
+                if (peerKey.isNullOrBlank()) error("${room.peerName} has not published an encryption key yet.")
+                vault.encryptDm(plaintextJson, myPub, peerKey)
             }
             is ActiveRoomTarget.GroupChat -> {
                 val keyMap = linkedMapOf<String, String>()
@@ -901,6 +1058,10 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
             is ActiveRoomTarget.SpaceChannel -> {
                 val keyMap = linkedMapOf<String, String>()
                 if (!myPub.isNullOrBlank()) keyMap[myId] = myPub
+                _state.value.activeSpaceMembers.forEach { member ->
+                    val pk = member.publicKey
+                    if (!pk.isNullOrBlank()) keyMap[member.userId] = pk
+                }
                 val memberIds = _state.value.activeSpaceMembers.map { it.userId }.toSet()
                 (_state.value.friends + _state.value.onlineUsers)
                     .filter { it.userId in memberIds && !it.publicKey.isNullOrBlank() }
@@ -981,8 +1142,135 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
 
     fun bookmarkPrivateMessage(msg: ChatMessageUi) {
         viewModelScope.launch {
-            runCatching { api.savePrivatePinOrStar(mapOf("messageId" to msg.id, "roomId" to msg.roomId, "type" to "star")) }
-                .onSuccess { _state.update { it.copy(bannerMessage = "Saved to personal bookmarks", activeSheet = MainSheet.NONE) } }
+            val roomLabel = when (val room = _state.value.activeRoom) {
+                is ActiveRoomTarget.DirectMessage -> room.peerName
+                is ActiveRoomTarget.GroupChat -> room.name
+                is ActiveRoomTarget.SpaceChannel -> "${room.spaceName} / #${room.channelName}"
+                null -> ""
+            }
+            val preview = msg.decoded.text.ifBlank {
+                when {
+                    msg.decoded.mediaUrl != null -> "[Attachment]"
+                    msg.decoded.gifUrl != null -> "[GIF]"
+                    else -> ""
+                }
+            }
+            runCatching {
+                api.savePrivatePinOrStar(
+                    mapOf(
+                        "messageId" to msg.id,
+                        "kind" to "star",
+                        "preview" to preview,
+                        "roomLabel" to roomLabel,
+                    )
+                )
+            }.onSuccess {
+                _state.update { it.copy(bannerMessage = "Saved to personal bookmarks", activeSheet = MainSheet.NONE) }
+                refreshBootstrap()
+            }.onFailure { err ->
+                _state.update { it.copy(bannerMessage = err.message ?: "Could not save message") }
+            }
+        }
+    }
+
+    fun openSavedMessages() {
+        openSheet(MainSheet.SAVED_MESSAGES)
+        loadSavedMessages()
+        val room = _state.value.activeRoom
+        if (room is ActiveRoomTarget.SpaceChannel) {
+            loadChannelPins("space:${room.spaceId}:${room.channelId}")
+        }
+    }
+
+    fun loadSavedMessages() {
+        viewModelScope.launch {
+            runCatching { api.getSavedMessages() }.onSuccess { res ->
+                _state.update { it.copy(savedMessages = res.items.orEmpty()) }
+            }
+        }
+    }
+
+    fun loadChannelPins(roomId: String) {
+        viewModelScope.launch {
+            runCatching { api.getChannelPins(roomId) }.onSuccess { res ->
+                if (res.ok) _state.update { it.copy(channelPins = res.pins.orEmpty()) }
+            }
+        }
+    }
+
+    fun removeSavedMessage(item: SavedMessageDto) {
+        viewModelScope.launch {
+            runCatching { api.deleteSavedMessage(item.messageId, item.kind) }
+                .onSuccess {
+                    _state.update { st ->
+                        st.copy(savedMessages = st.savedMessages.filterNot { it.id == item.id }, bannerMessage = "Removed from saved")
+                    }
+                    refreshBootstrap()
+                }
+                .onFailure { err -> _state.update { it.copy(bannerMessage = err.message ?: "Could not remove saved message") } }
+        }
+    }
+
+    fun removeChannelPin(item: ChannelPinDto) {
+        viewModelScope.launch {
+            runCatching { api.deleteChannelPin(item.messageId) }
+                .onSuccess {
+                    _state.update { st ->
+                        st.copy(channelPins = st.channelPins.filterNot { it.id == item.id }, bannerMessage = "Pin removed")
+                    }
+                }
+                .onFailure { err -> _state.update { it.copy(bannerMessage = err.message ?: "Could not remove pin") } }
+        }
+    }
+
+    fun consumeJumpTarget() {
+        _state.update { it.copy(pendingJumpMessageId = null) }
+    }
+
+    fun jumpToSavedRoom(roomId: String, messageId: String, spaceIdHint: String? = null, channelIdHint: String? = null) {
+        if (roomId.isBlank()) return
+        closeSheet()
+        val myId = _state.value.user?.userId.orEmpty()
+        if (roomId.startsWith("space:")) {
+            val parts = roomId.split(":")
+            val spaceId = parts.getOrNull(1)?.takeIf { it.isNotBlank() } ?: spaceIdHint ?: return
+            val channelId = parts.getOrNull(2)?.takeIf { it.isNotBlank() } ?: channelIdHint ?: return
+            viewModelScope.launch {
+                val cached = _state.value.communitySpaces.firstOrNull { it.stableId == spaceId }
+                    ?: _state.value.activeSpaceDetail?.takeIf { it.stableId == spaceId }
+                val fetched = runCatching { api.getSpace(spaceId).space }.getOrNull()
+                val space = fetched ?: cached
+                val channel = space?.channels.orEmpty().firstOrNull { it.id == channelId }
+                if (space != null && channel != null) {
+                    val members = space.members.orEmpty().mapNotNull { el ->
+                        runCatching {
+                            if (el.isJsonObject) gson.fromJson(el, SpaceMemberDto::class.java)
+                            else SpaceMemberDto(userId = el.asString)
+                        }.getOrNull()
+                    }
+                    _state.update { it.copy(activeSpaceDetail = space, activeSpaceMembers = members) }
+                    openSpaceChannel(space, channel)
+                    _state.update { it.copy(pendingJumpMessageId = messageId) }
+                } else {
+                    _state.update { it.copy(bannerMessage = "This channel is no longer available") }
+                }
+            }
+            return
+        }
+        val group = _state.value.groupChats.firstOrNull { it.id == roomId }
+        if (group != null) {
+            openGroupChat(group)
+            _state.update { it.copy(pendingJumpMessageId = messageId) }
+            return
+        }
+        val peerId = roomId.split("_").firstOrNull { it.isNotBlank() && it != myId } ?: return
+        val peer = (_state.value.friends + _state.value.onlineUsers).firstOrNull { it.userId == peerId }
+            ?: _state.value.conversations.firstOrNull { it.otherUser?.userId == peerId || it.user?.userId == peerId }?.otherUser
+        if (peer != null) {
+            openDirectMessage(peer)
+            _state.update { it.copy(pendingJumpMessageId = messageId) }
+        } else {
+            _state.update { it.copy(bannerMessage = "Open this conversation from your DM list to view it") }
         }
     }
 
@@ -1008,12 +1296,34 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Notes, Status, Profile, Friends, Spaces, Tickets ---
 
-    fun saveNote(text: String, emoji: String, duration: String = "24h") {
+    fun saveNote(
+        text: String,
+        emoji: String,
+        gif: String = "",
+        duration: String = "1day",
+        customDurationMinutes: Int? = null,
+    ) {
         viewModelScope.launch {
-            runCatching { api.saveNote(mapOf("text" to text, "emoji" to emoji, "duration" to duration)) }
-                .onSuccess {
+            val payload = buildMap<String, Any?> {
+                put("text", text.trim())
+                put("emoji", emoji.trim())
+                put("gif", gif.trim())
+                put("duration", duration)
+                if (duration == "custom" && customDurationMinutes != null) {
+                    put("customDurationMinutes", customDurationMinutes)
+                }
+            }
+            runCatching { api.saveNote(payload) }
+                .onSuccess { res ->
+                    if (res["ok"] == false) {
+                        _state.update { it.copy(bannerMessage = res["message"]?.toString() ?: "Could not post note") }
+                        return@onSuccess
+                    }
                     _state.update { it.copy(activeSheet = MainSheet.NONE, bannerMessage = "Note posted!") }
                     refreshBootstrap()
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(bannerMessage = err.message ?: "Could not post note") }
                 }
         }
     }
@@ -1048,6 +1358,48 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun uploadProfileImage(uri: android.net.Uri, isBanner: Boolean) {
+        val me = _state.value.user ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.update { it.copy(uploadingMedia = true) }
+            runCatching {
+                val resolver = getApplication<Application>().contentResolver
+                val mime = resolver.getType(uri) ?: "image/jpeg"
+                val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("Could not read the selected image")
+                require(bytes.size <= 100 * 1024 * 1024) { "Image exceeds the 100MB limit" }
+                val fileName = if (isBanner) "banner_${me.userId}.jpg" else "avatar_${me.userId}.jpg"
+                val part = MultipartBody.Part.createFormData(
+                    "file",
+                    fileName,
+                    bytes.toRequestBody(mime.toMediaType()),
+                )
+                val up = api.uploadFile(part)
+                val url = up.url ?: up.fileUrl ?: error(up.message ?: "Upload failed")
+                val res = api.updateProfile(
+                    mapOf((if (isBanner) "banner" else "avatar") to url)
+                )
+                if (res.ok && res.user != null) {
+                    _state.update { it.copy(user = res.user) }
+                }
+            }.onSuccess {
+                _state.update {
+                    it.copy(
+                        uploadingMedia = false,
+                        bannerMessage = if (isBanner) "Profile banner updated!" else "Avatar updated!",
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        uploadingMedia = false,
+                        bannerMessage = err.message ?: "Image upload failed",
+                    )
+                }
+            }
+        }
+    }
+
     fun updateProfile(displayName: String, bio: String, pronouns: String, allowOneTime: Boolean, allowGroupAdds: Boolean) {
         viewModelScope.launch {
             runCatching {
@@ -1070,8 +1422,29 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application) {
 
     fun changePassword(oldPass: String, newPass: String) {
         viewModelScope.launch {
-            runCatching { api.changePassword(mapOf("currentPassword" to oldPass, "newPassword" to newPass)) }
-                .onSuccess { res -> _state.update { it.copy(bannerMessage = res.message ?: "Password changed") } }
+            val userId = _state.value.user?.userId
+            if (userId.isNullOrBlank()) return@launch
+            if (newPass.length < 8) {
+                _state.update { it.copy(bannerMessage = "New password must be at least 8 characters.") }
+                return@launch
+            }
+            runCatching {
+                val escrow = vault.encryptPrivateKeyBackup(userId, newPass).getOrThrow()
+                api.changePassword(
+                    mapOf(
+                        "currentPassword" to oldPass,
+                        "newPassword" to newPass,
+                        "encryptedPrivateKey" to escrow.encryptedPrivateKeyB64,
+                        "keySalt" to escrow.keySalt,
+                    )
+                )
+            }
+                .onSuccess { res ->
+                    _state.update { it.copy(bannerMessage = res.message ?: "Password changed") }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(bannerMessage = err.message ?: "Could not change password") }
+                }
         }
     }
 

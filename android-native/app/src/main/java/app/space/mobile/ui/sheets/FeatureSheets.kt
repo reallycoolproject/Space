@@ -1,9 +1,13 @@
 package app.space.mobile.ui.sheets
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -29,6 +34,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Reply
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -47,14 +53,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import app.space.mobile.ui.ActiveRoomTarget
 import app.space.mobile.ui.MainSheet
 import app.space.mobile.ui.SpaceUiState
@@ -113,6 +123,7 @@ fun SpaceFeatureSheetHost(
                         MainSheet.MEMBER_PROFILE -> "Member Profile"
                         MainSheet.REPORT_USER -> "Report User"
                         MainSheet.KEY_VAULT_SYNC -> "Cross-Device E2EE Sync"
+                        MainSheet.SAVED_MESSAGES -> "Saved Messages & Pins"
                         MainSheet.NONE -> ""
                     },
                     color = p.textPrimary,
@@ -139,6 +150,7 @@ fun SpaceFeatureSheetHost(
                 MainSheet.MEMBER_PROFILE -> MemberProfileContent(state, vm)
                 MainSheet.REPORT_USER -> ReportUserContent(state, vm)
                 MainSheet.KEY_VAULT_SYNC -> KeyVaultSyncContent(state, vm)
+                MainSheet.SAVED_MESSAGES -> SavedMessagesContent(state, vm)
                 MainSheet.NONE -> Unit
             }
 
@@ -260,6 +272,7 @@ private fun NotificationsContent(state: SpaceUiState, vm: SpaceViewModel) {
 @Composable
 private fun ProfileSettingsContent(state: SpaceUiState, vm: SpaceViewModel) {
     val p = LocalSpacePalette.current
+    val clipboard = LocalClipboardManager.current
     val me = state.user ?: return
     var displayName by remember(me.userId) { mutableStateOf(me.displayName ?: "") }
     var bio by remember(me.userId) { mutableStateOf(me.bio ?: "") }
@@ -269,6 +282,10 @@ private fun ProfileSettingsContent(state: SpaceUiState, vm: SpaceViewModel) {
     var allowGroups by remember(me.userId) { mutableStateOf(me.allowGroupAdds ?: true) }
     var oldPass by remember { mutableStateOf("") }
     var newPass by remember { mutableStateOf("") }
+    var pickingBanner by remember { mutableStateOf(false) }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) vm.uploadProfileImage(uri, pickingBanner)
+    }
 
     AeroGlassCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -278,6 +295,41 @@ private fun ProfileSettingsContent(state: SpaceUiState, vm: SpaceViewModel) {
                 Text(me.displayName ?: me.username, color = p.textPrimary, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
                 Text("@${me.username} ${me.memberNumber?.let { "• Member #$it" } ?: ""}", color = p.textSecondary, fontSize = 12.sp)
             }
+        }
+        if (!me.banner.isNullOrBlank()) {
+            Spacer(Modifier.height(8.dp))
+            AsyncImage(
+                model = if (me.banner!!.startsWith("http")) me.banner else "${state.serverUrl.trimEnd('/')}/${me.banner!!.trimStart('/')}",
+                contentDescription = "Profile banner",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(72.dp)
+                    .clip(RoundedCornerShape(12.dp)),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AquaPillButton(
+                text = if (state.uploadingMedia) "Uploading..." else "Avatar",
+                onClick = {
+                    pickingBanner = false
+                    imagePicker.launch("image/*")
+                },
+                secondary = true,
+                compact = true,
+                modifier = Modifier.weight(1f),
+            )
+            AquaPillButton(
+                text = "Banner",
+                onClick = {
+                    pickingBanner = true
+                    imagePicker.launch("image/*")
+                },
+                secondary = true,
+                compact = true,
+                modifier = Modifier.weight(1f),
+            )
         }
         Spacer(Modifier.height(10.dp))
         Text("STATUS", color = p.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -373,7 +425,71 @@ private fun ProfileSettingsContent(state: SpaceUiState, vm: SpaceViewModel) {
             AquaPillButton(text = "Update Password", onClick = { vm.changePassword(oldPass, newPass) }, secondary = true, compact = true, modifier = Modifier.weight(1f))
             AquaPillButton(text = "Log Out", onClick = { vm.logout() }, danger = true, compact = true, modifier = Modifier.weight(1f))
         }
+        HorizontalDivider(color = p.border, modifier = Modifier.padding(vertical = 10.dp))
+        Text("ACCOUNT RECOVERY KEY", color = p.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+        Text(
+            "Generate a one-time key that can reset your password without losing encrypted chats. The server only stores an encrypted copy.",
+            color = p.textSecondary,
+            fontSize = 12.sp,
+        )
+        Spacer(Modifier.height(6.dp))
+        AquaPillButton(
+            text = "Generate Recovery Key",
+            onClick = { vm.generateRecoveryKey() },
+            secondary = true,
+            compact = true,
+        )
+        state.generatedRecoveryKey?.let { key ->
+            Spacer(Modifier.height(8.dp))
+            AeroGlassCard(padding = PaddingValues(10.dp), borderColor = p.accentSecondary) {
+                Text(key, color = p.textPrimary, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Save this key offline. It will not be shown again.", color = p.textSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                    IconButton(onClick = {
+                        clipboard.setText(AnnotatedString(key))
+                        vm.showBanner("Recovery key copied")
+                    }) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy recovery key", tint = p.accent)
+                    }
+                }
+            }
+        }
     }
+
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    AeroPillRowDelete(onClick = { showDeleteConfirm = true })
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete your Space account?") },
+            text = { Text("This permanently removes your profile, messages, Spaces, and encrypted keys. This cannot be undone.") },
+            confirmButton = {
+                AquaPillButton(
+                    text = "Delete Forever",
+                    onClick = {
+                        showDeleteConfirm = false
+                        vm.deleteAccount()
+                    },
+                    danger = true,
+                    compact = true,
+                )
+            },
+            dismissButton = {
+                AquaPillButton(text = "Cancel", onClick = { showDeleteConfirm = false }, secondary = true, compact = true)
+            },
+        )
+    }
+}
+
+@Composable
+private fun AeroPillRowDelete(onClick: () -> Unit) {
+    AquaPillButton(
+        text = "Delete Account Permanently",
+        onClick = onClick,
+        danger = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable
@@ -522,28 +638,130 @@ private fun GroupCreatorContent(state: SpaceUiState, vm: SpaceViewModel) {
     AquaPillButton(text = "Create Encrypted Group", onClick = { vm.createGroup(groupName, selectedIds.toList()) }, modifier = Modifier.fillMaxWidth())
 }
 
+private val NOTE_EMOJIS = listOf("✨", "🎵", "🎮", "☕", "💻", "🌙", "🚀", "❤️", "🔥", "🌊", "🍜", "🛸")
+private val NOTE_GIFS = listOf(
+    "https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif",
+    "https://media.giphy.com/media/3oriO0OEd9QIDdllqo/giphy.gif",
+    "https://media.giphy.com/media/13CoXDiaCcCoyk/giphy.gif",
+    "https://media.giphy.com/media/ICOgUNjpvO0PC/giphy.gif",
+)
+private val NOTE_DURATIONS = listOf(
+    "1hour" to "1 hour",
+    "4hours" to "4 hours",
+    "1day" to "1 day",
+    "manual" to "Until cleared",
+    "custom" to "Custom",
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NoteEditorContent(state: SpaceUiState, vm: SpaceViewModel) {
     val p = LocalSpacePalette.current
     val cur = state.user?.note
-    var text by remember { mutableStateOf(cur?.text ?: "") }
-    var emoji by remember { mutableStateOf(cur?.emoji ?: "✨") }
+    var text by remember(cur) { mutableStateOf(cur?.text.orEmpty()) }
+    var emoji by remember(cur) { mutableStateOf(cur?.emoji?.takeIf { it.isNotBlank() } ?: "✨") }
+    var gif by remember(cur) { mutableStateOf(cur?.gif.orEmpty()) }
+    var duration by remember(cur) {
+        mutableStateOf(cur?.duration?.takeIf { key -> NOTE_DURATIONS.any { it.first == key } } ?: "1day")
+    }
+    var customMinutes by remember(cur) { mutableStateOf((cur?.customDurationMinutes ?: 60).toString()) }
 
+    Text("MOOD EMOJI", color = p.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+    Spacer(Modifier.height(6.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-        listOf("✨", "🎵", "🎮", "☕", "💻", "🌙", "🚀", "❤️").forEach { e ->
+        NOTE_EMOJIS.forEach { e ->
             Surface(
                 shape = RoundedCornerShape(50),
                 color = if (emoji == e) p.accent else p.glassStrong,
-                border = BorderStroke(1.dp, p.glassBorder),
-                modifier = Modifier.clickable { emoji = e },
+                border = BorderStroke(1.dp, if (emoji == e) p.accent else p.glassBorder),
+                modifier = Modifier.clickable { emoji = if (emoji == e) "" else e },
             ) {
                 Text(e, fontSize = 16.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
             }
         }
     }
-    AeroInputBox(value = text, onValueChange = { text = it }, placeholder = "What's on your mind? (24h note)")
+    Spacer(Modifier.height(10.dp))
+    AeroInputBox(value = text, onValueChange = { text = it }, placeholder = "What's on your mind?")
+    Spacer(Modifier.height(8.dp))
+    AeroInputBox(value = gif, onValueChange = { gif = it }, placeholder = "Paste a GIF URL (optional)")
+    Spacer(Modifier.height(8.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        NOTE_GIFS.forEach { url ->
+            Box(
+                modifier = Modifier
+                    .width(86.dp)
+                    .height(58.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { gif = if (gif == url) "" else url },
+            ) {
+                AsyncImage(
+                    model = url,
+                    contentDescription = "Note GIF",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize(),
+                )
+                if (gif == url) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(p.accent.copy(alpha = 0.38f)),
+                    )
+                }
+            }
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    Text("EXPIRES", color = p.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+    Spacer(Modifier.height(6.dp))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        NOTE_DURATIONS.forEach { (key, label) ->
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = if (duration == key) p.accent else p.glassStrong,
+                border = BorderStroke(1.dp, if (duration == key) p.accent else p.glassBorder),
+                modifier = Modifier.clickable { duration = key },
+            ) {
+                Text(
+                    label,
+                    color = if (duration == key) p.glossyButtonText else p.textPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                )
+            }
+        }
+    }
+    if (duration == "custom") {
+        Spacer(Modifier.height(8.dp))
+        AeroInputBox(
+            value = customMinutes,
+            onValueChange = { customMinutes = it.filter(Char::isDigit).take(7) },
+            placeholder = "Custom duration in minutes (1 - 527040)",
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        )
+    }
+    if (gif.isNotBlank()) {
+        Spacer(Modifier.height(10.dp))
+        AsyncImage(
+            model = gif,
+            contentDescription = "Note preview",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(140.dp)
+                .clip(RoundedCornerShape(14.dp)),
+        )
+    }
+    Spacer(Modifier.height(12.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        AquaPillButton(text = "Post Note", onClick = { vm.saveNote(text, emoji) }, modifier = Modifier.weight(1f))
+        AquaPillButton(
+            text = if (cur == null) "Post Note" else "Update Note",
+            onClick = {
+                val minutes = customMinutes.toIntOrNull()?.coerceIn(1, 527_040)
+                vm.saveNote(text, emoji, gif, duration, minutes)
+            },
+            modifier = Modifier.weight(1f),
+        )
         AquaPillButton(text = "Clear", onClick = { vm.deleteNote() }, secondary = true, modifier = Modifier.weight(1f))
     }
 }
@@ -649,6 +867,127 @@ private fun MessageActionsContent(state: SpaceUiState, vm: SpaceViewModel) {
             modifier = Modifier.fillMaxWidth(),
             leading = { Icon(Icons.Rounded.Delete, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp)) },
         )
+    }
+}
+
+@Composable
+private fun SavedMessagesContent(state: SpaceUiState, vm: SpaceViewModel) {
+    val p = LocalSpacePalette.current
+    val inSpaceChannel = state.activeRoom is ActiveRoomTarget.SpaceChannel
+    var showPins by remember { mutableStateOf(false) }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        AquaPillButton(
+            text = "My Saved (${state.savedMessages.size})",
+            onClick = { showPins = false },
+            secondary = showPins,
+            compact = true,
+        )
+        if (inSpaceChannel) {
+            AquaPillButton(
+                text = "Channel Pins (${state.channelPins.size})",
+                onClick = { showPins = true },
+                secondary = !showPins,
+                compact = true,
+            )
+        }
+    }
+
+    if (!showPins) {
+        if (state.savedMessages.isEmpty()) {
+            Text(
+                "Tap and hold any message, then choose Save Personal Bookmark. Your stars appear here and survive across all devices.",
+                color = p.textSecondary,
+                fontSize = 13.sp,
+            )
+        }
+        state.savedMessages.forEach { item ->
+            AeroGlassCard(padding = PaddingValues(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = item.roomLabel?.takeIf { it.isNotBlank() } ?: "Conversation",
+                        color = p.accentSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                    Text(
+                        text = item.preview?.takeIf { it.isNotBlank() } ?: "[No preview]",
+                        color = p.textPrimary,
+                        fontSize = 13.sp,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${item.senderName ?: "Unknown"} • ${item.messageCreatedAt?.take(10) ?: item.createdAt?.take(10) ?: ""}",
+                        color = p.textSecondary,
+                        fontSize = 10.sp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        AquaPillButton(
+                            text = "Jump",
+                            onClick = {
+                                vm.jumpToSavedRoom(
+                                    roomId = item.roomId,
+                                    messageId = item.messageId,
+                                    spaceIdHint = item.spaceId,
+                                    channelIdHint = item.channelId,
+                                )
+                            },
+                            compact = true,
+                        )
+                        AquaPillButton(
+                            text = "Remove",
+                            onClick = { vm.removeSavedMessage(item) },
+                            secondary = true,
+                            compact = true,
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        if (state.channelPins.isEmpty()) {
+            Text("No pinned messages in this channel yet.", color = p.textSecondary, fontSize = 13.sp)
+        }
+        state.channelPins.forEach { pin ->
+            AeroGlassCard(padding = PaddingValues(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "PINNED BY ${pin.pinnedByName?.uppercase() ?: "MEMBER"}",
+                        color = p.accent,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                    Text(
+                        text = pin.preview?.takeIf { it.isNotBlank() } ?: "[No preview]",
+                        color = p.textPrimary,
+                        fontSize = 13.sp,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        AquaPillButton(
+                            text = "Jump",
+                            onClick = {
+                                vm.jumpToSavedRoom(
+                                    roomId = pin.roomId,
+                                    messageId = pin.messageId,
+                                    spaceIdHint = pin.spaceId,
+                                    channelIdHint = pin.channelId,
+                                )
+                            },
+                            compact = true,
+                        )
+                        AquaPillButton(
+                            text = "Unpin",
+                            onClick = { vm.removeChannelPin(pin) },
+                            secondary = true,
+                            compact = true,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

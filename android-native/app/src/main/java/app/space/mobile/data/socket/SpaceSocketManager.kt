@@ -22,11 +22,14 @@ sealed class SocketEvent {
     data class MessageReceived(val payload: JSONObject) : SocketEvent()
     data class MessageEdited(val payload: JSONObject) : SocketEvent()
     data class MessageDeleted(val payload: JSONObject) : SocketEvent()
+    data class MessageReacted(val payload: JSONObject) : SocketEvent()
     data class NotificationNew(val payload: JSONObject) : SocketEvent()
     data class TypingIndicator(val payload: JSONObject) : SocketEvent()
     data class UserStatusChanged(val userId: String, val online: Boolean, val status: String?) : SocketEvent()
     data class FriendRequestReceived(val payload: JSONObject) : SocketEvent()
     data class FriendListChanged(val kind: String) : SocketEvent()
+    data class NoteUpdated(val userId: String?) : SocketEvent()
+    data class NoteDeleted(val userId: String?) : SocketEvent()
     data class IncomingCall(val payload: JSONObject) : SocketEvent()
     data class CallEnded(val payload: JSONObject) : SocketEvent()
     data class SpaceOrGroupUpdated(val eventName: String, val payload: JSONObject) : SocketEvent()
@@ -92,6 +95,9 @@ class SpaceSocketManager(
             sock.on("message:deleted") { args ->
                 (args.firstOrNull() as? JSONObject)?.let { _events.tryEmit(SocketEvent.MessageDeleted(it)) }
             }
+            sock.on("message:reacted") { args ->
+                (args.firstOrNull() as? JSONObject)?.let { _events.tryEmit(SocketEvent.MessageReacted(it)) }
+            }
             sock.on("notification:new") { args ->
                 (args.firstOrNull() as? JSONObject)?.let { _events.tryEmit(SocketEvent.NotificationNew(it)) }
             }
@@ -110,6 +116,14 @@ class SpaceSocketManager(
             }
             sock.on("friend_request_received") { args ->
                 (args.firstOrNull() as? JSONObject)?.let { _events.tryEmit(SocketEvent.FriendRequestReceived(it)) }
+            }
+            sock.on("note:updated") { args ->
+                val obj = args.firstOrNull() as? JSONObject
+                _events.tryEmit(SocketEvent.NoteUpdated(obj?.optString("userId")))
+            }
+            sock.on("note:deleted") { args ->
+                val obj = args.firstOrNull() as? JSONObject
+                _events.tryEmit(SocketEvent.NoteDeleted(obj?.optString("userId")))
             }
             listOf("friend_request_accepted", "friend_removed", "group:created", "group:settings-updated", "group:members-updated")
                 .forEach { ev ->
