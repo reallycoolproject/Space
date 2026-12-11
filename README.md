@@ -1,43 +1,27 @@
-Space - MVP
+# Space
 
-Architecture:
-- backend: Node.js + Express + TypeScript + Mongoose + socket.io
-- client: Expo (React Native) + TypeScript + SecureStore + socket.io-client
+Space is a private social platform with a web client, backend, and native
+Android client.
 
-Quick start
+## Development
 
-1) Backend
+- `homepage/` — website client
+- `backend/` — Express, TypeScript, MongoDB, and Socket.IO API
+- `space-android/` — replacement native Android client
+- `space-core/` — shared Rust cryptography and local cache
 
-Set environment variables in `backend/.env` (or export in your shell):
-- `MONGODB_URI` pointing to your MongoDB Atlas or local MongoDB
-- `JWT_SECRET` a strong secret for signing tokens
+Start the backend from `backend/` with `npm install` and `npm run dev`. The web
+client is built from `homepage/` with `npm install` and `npm run build`.
 
-Run:
+## Android builds
 
-```powershell
-cd "F:\Space App\backend"
-npm install
-npm run dev
-```
+The Android APK is built in GitHub Actions by
+[Build Space Android Client (New)](.github/workflows/build-space-android.yml).
+Set the `SPACE_API_URL` repository variable or provide the `api_url` input when
+manually running the workflow. The new artifact is named
+`Space-Mobile-Android-New-Client`; previous Actions artifacts remain historical
+and are not used by this client. Do not build or distribute a local APK.
 
-2) Client (Expo)
-
-Run:
-
-```powershell
-cd "F:\Space App\client"
-npm install
-npm start
-```
-
-Notes
-- The client stores the JWT securely using `expo-secure-store` under the key `space_token`.
-- Socket.io connections are authenticated with the same JWT and will only connect when a valid token exists.
-- The backend does not store plaintext passwords in the `User` schema; `AuthCredential` keeps password hashes.
- - Messaging: clients encrypt messages client-side (AES-GCM) where supported. The server stores only ciphertext blobs and IVs in the `Message` model and broadcasts ciphertexts via Socket.io. Decryption keys remain local to clients.
- - The client stores a generated AES key under `space_aes_key` in `expo-secure-store` (web uses Web Crypto storage). For secure production use, key management should be hardened and synced across user devices via secure key exchange.
-
-Next steps you might want me to do:
-- Wire up Google OAuth end-to-end (requires provider credentials and redirect URIs).
-- Add integration tests for the auth routes.
-- Persist a minimal user profile on the client and implement logout.
+The mobile app reuses `space-core`'s existing web-compatible RSA-OAEP/SHA-256
+and AES-256-GCM message envelopes. The repository does not define a separate
+interoperable AetherCipher-128 wire format, so the client does not invent one.

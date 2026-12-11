@@ -145,6 +145,7 @@ export function ChatWindow({
   
   // One-time message request state
   const [pendingMessageRequest, setPendingMessageRequest] = useState<any>(null);
+  const [messageRequestError, setMessageRequestError] = useState<string | null>(null);
 
   // Theme & Chat Wallpaper
   const { getWallpaper, setWallpaper, chatStyles, setChatStyle, clearChatStyles } = useThemeCustomization();
@@ -1614,23 +1615,21 @@ export function ChatWindow({
                         body: JSON.stringify({ requestId: pendingMessageRequest.id, action: 'accept' })
                       });
                       const data = await response.json();
-                      if (data.ok) {
-                        setPendingMessageRequest(null);
-                        // Reload messages to get the conversation with the original message
-                        const roomId = [user?.userId, pendingMessageRequest.senderId].sort().join('_');
-                        fetch(`${API_BASE}/api/messages/${roomId}`, {
-                          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-                        })
-                        .then(res => res.json())
-                        .then(data => {
-                          if (data.ok) {
-                            setMessages(data.messages);
-                          }
-                        })
-                        .catch(console.error);
-                      }
+                      if (!response.ok || !data.ok) throw new Error(data.message || 'Could not accept this request.');
+                      setMessageRequestError(null);
+                      setPendingMessageRequest(null);
+                      const roomId = [user?.userId, pendingMessageRequest.senderId].sort().join('_');
+                      fetch(`${API_BASE}/api/messages/${roomId}`, {
+                        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+                      })
+                      .then(res => res.json())
+                      .then(data => {
+                        if (data.ok) setMessages(data.messages);
+                      })
+                      .catch(console.error);
                     } catch (e) {
                       console.error('Failed to accept request:', e);
+                      setMessageRequestError(e instanceof Error ? e.message : 'Could not accept this request.');
                     }
                   }}
                   className="px-3 py-1.5 bg-[var(--app-accent)] hover:bg-[var(--app-accent-hover)] text-white rounded-lg text-sm font-medium transition-colors"
@@ -1639,6 +1638,7 @@ export function ChatWindow({
                 </button>
               </div>
             )}
+            {messageRequestError && <p className="mt-2 text-xs text-red-400">{messageRequestError}</p>}
           </div>
         </div>
       )}

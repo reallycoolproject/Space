@@ -9,11 +9,21 @@ import { canAccessSpaceRoom, parseSpaceRoomId } from '../utils/spacePermissions'
 
 const router = express.Router();
 
-const cleanPreview = (value: unknown) => String(value || '')
-  .replace(/[\u0000-\u001f\u007f]/g, ' ')
-  .replace(/\s+/g, ' ')
-  .trim()
-  .slice(0, 300);
+const encryptedMessageLabel = 'Encrypted message';
+let previewScrubPromise: Promise<void> | null = null;
+
+const scrubLegacyPreviews = async () => {
+  if (!previewScrubPromise) {
+    previewScrubPromise = Promise.all([
+      ChannelPin.updateMany({ preview: { $ne: encryptedMessageLabel } }, { $set: { preview: encryptedMessageLabel } }),
+      SavedMessage.updateMany({ preview: { $ne: encryptedMessageLabel } }, { $set: { preview: encryptedMessageLabel } })
+    ]).then(() => undefined).catch(error => {
+      previewScrubPromise = null;
+      throw error;
+    });
+  }
+  await previewScrubPromise;
+};
 
 const canAccessRoom = async (userId: string, roomId: string) => {
   if (parseSpaceRoomId(roomId)) return canAccessSpaceRoom(userId, roomId, 'VIEW_CHANNEL');
@@ -44,7 +54,7 @@ const serializePin = (pin: any) => ({
   threadId: pin.threadId,
   pinnedBy: pin.pinnedBy,
   pinnedByName: pin.pinnedByName,
-  preview: pin.preview,
+  preview: encryptedMessageLabel,
   senderId: pin.senderId,
   senderName: pin.senderName,
   messageCreatedAt: pin.messageCreatedAt,
@@ -56,7 +66,7 @@ const serializeSaved = (saved: any) => ({
   messageId: saved.messageId,
   roomId: saved.roomId,
   kind: saved.kind,
-  preview: saved.preview,
+  preview: encryptedMessageLabel,
   senderId: saved.senderId,
   senderName: saved.senderName,
   roomLabel: saved.roomLabel,
@@ -70,6 +80,7 @@ const serializeSaved = (saved: any) => ({
 // Channel-wide pins — visible to every member, managed by MANAGE_MESSAGES.
 router.get('/channel', requireAuth, async (req: any, res: any) => {
   try {
+    await scrubLegacyPreviews();
     const roomId = String(req.query.roomId || '');
     if (!roomId) return res.status(400).json({ ok: false, message: 'A room is required.' });
     if (!(await canAccessRoom(req.user.userId, roomId))) {
@@ -85,7 +96,7 @@ router.get('/channel', requireAuth, async (req: any, res: any) => {
 
 router.post('/channel', requireAuth, async (req: any, res: any) => {
   try {
-    const { messageId, preview, roomLabel } = req.body || {};
+    const { messageId, roomLabel } = req.body || {};
     if (!mongoose.isValidObjectId(messageId)) return res.status(400).json({ ok: false, message: 'Invalid message.' });
     const message = await Message.findById(messageId);
     if (!message) return res.status(404).json({ ok: false, message: 'Message not found.' });
@@ -105,7 +116,7 @@ router.post('/channel', requireAuth, async (req: any, res: any) => {
           messageId: String(message._id),
           pinnedBy: req.user.userId,
           pinnedByName: req.user.username || 'Member',
-          preview: cleanPreview(preview),
+          preview: encryptedMessageLabel,
           senderId: message.senderId,
           senderName: message.senderName,
           messageCreatedAt: message.createdAt
@@ -162,6 +173,7 @@ router.delete('/channel/:messageId', requireAuth, async (req: any, res: any) => 
 // Private pins and stars — always available to the current user.
 router.get('/private', requireAuth, async (req: any, res: any) => {
   try {
+    await scrubLegacyPreviews();
     const kind = req.query.kind ? String(req.query.kind) : '';
     const roomId = req.query.roomId ? String(req.query.roomId) : '';
     if (kind && kind !== 'pin' && kind !== 'star') return res.status(400).json({ ok: false, message: 'Unknown saved type.' });
@@ -181,7 +193,7 @@ router.get('/private', requireAuth, async (req: any, res: any) => {
 
 router.post('/private', requireAuth, async (req: any, res: any) => {
   try {
-    const { messageId, kind, preview, roomLabel, spaceId, channelId, threadId } = req.body || {};
+    const { messageId, kind, roomLabel, spaceId, channelId, threadId } = req.body || {};
     if (!mongoose.isValidObjectId(messageId)) return res.status(400).json({ ok: false, message: 'Invalid message.' });
     if (kind !== 'pin' && kind !== 'star') return res.status(400).json({ ok: false, message: 'Choose pin or star.' });
     const message = await Message.findById(messageId);
@@ -199,7 +211,7 @@ router.post('/private', requireAuth, async (req: any, res: any) => {
           messageId: String(message._id),
           roomId: message.roomId,
           kind,
-          preview: cleanPreview(preview),
+          preview: encryptedMessageLabel,
           senderId: message.senderId,
           senderName: message.senderName,
           roomLabel: label.slice(0, 160),

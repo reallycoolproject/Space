@@ -311,7 +311,7 @@ router.post('/', requireAuth, async (req: any, res: any) => {
       if (io) {
         console.log('Broadcasting message to room:', roomId);
         io.to(roomId).emit('message:receive', { id: m._id, roomId: m.roomId, senderId: m.senderId, senderName: m.senderName, content: m.content, timestamp: m.createdAt, clientMsgId: m.clientMsgId, replyTo: m.replyTo, mentions: m.mentions, reactions: m.reactions, edited: m.edited, deliveredTo: m.deliveredTo, readBy: m.readBy });
-        io.to(roomId).emit('typing:indicator', { userId: req.user.userId, username: req.user.username, isTyping: false });
+        io.to(roomId).emit('typing:indicator', { roomId, userId: req.user.userId, username: req.user.username, isTyping: false });
         if (!(roomId.length === 24 && /^[0-9a-fA-F]{24}$/.test(roomId))) {
           roomId.split('_').forEach(participantId => {
             io.to(participantId).emit('conversation:message', { roomId, timestamp: m.createdAt });

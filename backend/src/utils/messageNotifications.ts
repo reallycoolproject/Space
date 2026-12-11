@@ -5,6 +5,7 @@ import { Notification } from '../models/Notification';
 import { canReadSpaceChannel, getSpaceChannel, parseSpaceRoomId } from './spacePermissions';
 import { Space } from '../models/Space';
 import { SpaceThread } from '../models/SpaceThread';
+import { sendMobilePush } from './mobilePush';
 
 export async function emitMessageNotifications(
   io: Server,
@@ -73,6 +74,18 @@ export async function emitMessageNotifications(
       groupName,
       createdAt: notification.createdAt.toISOString(),
       readAt: notification.readAt?.toISOString()
+    });
+    void sendMobilePush(recipient.userId, {
+      kind: 'message',
+      title: groupName ? `${senderName} in ${groupName}` : senderName,
+      body: notification.type === 'mention'
+        ? `Mentioned you in ${groupName || 'a Space'}`
+        : groupName
+          ? `New message in ${groupName}`
+          : 'New direct message',
+      roomId,
+      notificationId: String(notification._id),
+      notificationType: notification.type,
     });
   });
 }

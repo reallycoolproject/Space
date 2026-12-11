@@ -41,6 +41,8 @@ export interface SaveMessageTarget {
   threadId?: string;
 }
 
+const ENCRYPTED_MESSAGE_LABEL = 'Encrypted message';
+
 const authHeaders = () => ({
   'Content-Type': 'application/json',
   Authorization: `Bearer ${localStorage.getItem('token') || ''}`
@@ -64,7 +66,7 @@ export async function pinToChannel(target: SaveMessageTarget): Promise<ChannelPi
   const response = await fetch(`${API_BASE}/api/pins/channel`, {
     method: 'POST',
     headers: authHeaders(),
-    body: JSON.stringify(target)
+    body: JSON.stringify({ ...target, preview: ENCRYPTED_MESSAGE_LABEL })
   });
   const data = await readJson(response);
   return data.pin;
@@ -93,7 +95,7 @@ export async function saveMessage(kind: 'pin' | 'star', target: SaveMessageTarge
   const response = await fetch(`${API_BASE}/api/pins/private`, {
     method: 'POST',
     headers: authHeaders(),
-    body: JSON.stringify({ ...target, kind })
+    body: JSON.stringify({ ...target, kind, preview: ENCRYPTED_MESSAGE_LABEL })
   });
   const data = await readJson(response);
   return data.item;

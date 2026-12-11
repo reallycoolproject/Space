@@ -33,6 +33,8 @@ import {
   type CallerProfile
 } from './access';
 import { createCallOutcomeMessage, createCallStartedMessage } from './callMessages';
+import { sendMobilePush } from '../utils/mobilePush';
+import { User } from '../models/User';
 
 interface SocketUser {
   id: string;
@@ -76,6 +78,19 @@ const emitCallIncoming = (io: Server, call: CallSession, userId: string, invited
       avatar: call.callerAvatar
     }
   });
+  void User.findOne({ userId }).select('status').lean()
+    .then(user => {
+      if (user?.status === 'dnd') return;
+      return sendMobilePush(userId, {
+        kind: 'call',
+        title: `Incoming ${call.media === 'video' ? 'video ' : ''}call`,
+        body: `Call from ${invitedBy?.displayName || invitedBy?.username || call.callerName}`,
+        callId: call.id,
+        callerId: invitedBy?.userId || call.callerId,
+        media: call.media,
+      });
+    })
+    .catch(error => console.error(`Could not check notification status for call invite to ${userId}:`, error));
 };
 
 const endCall = async (

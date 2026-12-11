@@ -1,0 +1,1521 @@
+package app.space.mobile.ui.screens
+
+import android.content.Context
+import android.media.MediaPlayer
+import android.net.Uri
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.EmojiEmotions
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.GifBox
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Reply
+import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import androidx.compose.ui.viewinterop.AndroidView
+import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.io.File
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+import app.space.mobile.ui.GifSummary
+import app.space.mobile.ui.ConversationSummary
+import app.space.mobile.ui.GroupMemberSummary
+import app.space.mobile.ui.MessageSummary
+import app.space.mobile.ui.ReactionSummary
+import app.space.mobile.ui.SpaceUiState
+import app.space.mobile.ui.SpaceThreadSummary
+import app.space.mobile.ui.components.EmojiPickerSheet
+import app.space.mobile.ui.components.VoiceRecorderController
+import app.space.mobile.ui.theme.SpacePalette
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun ChatScreen(
+    state: SpaceUiState,
+    channelTitle: String,
+    onOpenChannelDrawer: () -> Unit,
+    onOpenMembers: () -> Unit,
+    onStartCall: (String) -> Unit,
+    onSend: (text: String, attachment: Uri?, gifUrl: String?) -> Unit,
+    onSearchGifs: (String, (List<GifSummary>, String?) -> Unit) -> Unit,
+    onVoiceSend: (uri: Uri, durationMs: Long, waveform: List<Int>) -> Unit,
+    onReply: (MessageSummary?) -> Unit,
+    onReact: (MessageSummary, String) -> Unit,
+    onEdit: (MessageSummary, String) -> Unit,
+    onDelete: (MessageSummary) -> Unit,
+    onToggleSavedMessage: (MessageSummary) -> Unit,
+    onToggleChannelPin: (MessageSummary) -> Unit,
+    onOpenThread: (SpaceThreadSummary) -> Unit,
+    onCloseThread: () -> Unit,
+    onCreateThread: (MessageSummary) -> Unit,
+    onCreateForumPost: (String, List<String>) -> Unit,
+    onSetThreadArchived: (String, Boolean) -> Unit,
+    onSetThreadLocked: (String, Boolean) -> Unit,
+    onDeleteThread: (String) -> Unit,
+    onRetryDecryption: () -> Unit,
+    onTyping: (Boolean) -> Unit,
+    onInviteGroupMembers: (String, List<String>) -> Unit,
+    onUpdateGroupSettings: (String, String, String, Boolean?, Boolean?) -> Unit,
+    onKickGroupMember: (String, String) -> Unit,
+    onUpdateGroupRole: (String, String, String) -> Unit,
+    onSetGroupNickname: (String, String, String) -> Unit,
+    onLeaveGroup: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val settings = remember(context) { context.getSharedPreferences("space_settings_v2", Context.MODE_PRIVATE) }
+    val compactMessages = remember { settings.getBoolean("compact_messages", false) }
+    val autoPlayGifs = remember { settings.getBoolean("gif_autoplay", true) }
+    val selectedChannel = state.channels.firstOrNull { it.id == state.selectedChannelId }
+    val activeGroup = state.conversations.firstOrNull {
+        it.roomId == state.selectedRoomId && it.isGroup
+    }
+    val canOpenThreads = state.selectedSpaceId != null &&
+        selectedChannel != null &&
+        state.selectedThreadId == null &&
+        selectedChannel?.kind?.equals("voice", ignoreCase = true) != true
+    val canStartThread = canOpenThreads &&
+        selectedChannel?.kind?.equals("forum", ignoreCase = true) != true
+    val listState = rememberLazyListState()
+    var draft by remember(state.selectedRoomId) { mutableStateOf("") }
+    var attachment by remember { mutableStateOf<Uri?>(null) }
+    var selectedForActions by remember { mutableStateOf<MessageSummary?>(null) }
+    var showThreadList by remember { mutableStateOf(false) }
+    var pendingThreadDelete by remember { mutableStateOf<SpaceThreadSummary?>(null) }
+    var showGroupManagement by remember { mutableStateOf(false) }
+    var showForumPostDialog by remember { mutableStateOf(false) }
+    var forumPostTitle by remember { mutableStateOf("") }
+    var forumPostTags by remember { mutableStateOf(emptySet<String>()) }
+    var reactionTarget by remember { mutableStateOf<MessageSummary?>(null) }
+    var showEmojiPicker by remember { mutableStateOf(false) }
+    var showGifPicker by remember { mutableStateOf(false) }
+    var showDeleteConfirmation by remember { mutableStateOf<MessageSummary?>(null) }
+    var messageBeingEdited by remember { mutableStateOf<MessageSummary?>(null) }
+    var recording by remember { mutableStateOf(false) }
+    var recordingDuration by remember { mutableLongStateOf(0L) }
+    var pendingVoice by remember { mutableStateOf<Triple<Uri, Long, List<Int>>?>(null) }
+    var waveformSamples by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var recorderError by remember { mutableStateOf<String?>(null) }
+    val recorder = remember(context) { VoiceRecorderController(context) }
+    val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        attachment = uri
+    }
+    val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            runCatching { recorder.start() }
+                .onSuccess { recording = true; recorderError = null; waveformSamples = emptyList() }
+                .onFailure { recorderError = it.message ?: "Could not start recording." }
+        } else {
+            recorderError = "Microphone permission is required to record."
+        }
+    }
+
+    DisposableEffect(recorder) {
+        onDispose { recorder.cancel() }
+    }
+    LaunchedEffect(recording) {
+        if (recording) {
+            val beganAt = System.currentTimeMillis()
+            while (recording) {
+                recordingDuration = System.currentTimeMillis() - beganAt
+                waveformSamples = (waveformSamples + recorder.normalizedAmplitude()).takeLast(48)
+                delay(100)
+            }
+        }
+    }
+    LaunchedEffect(state.messages.size, state.selectedRoomId) {
+        if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.lastIndex)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SpacePalette.background)
+            .imePadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .background(SpacePalette.panel)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = if (state.selectedThreadId != null) onCloseThread else onOpenChannelDrawer) {
+                Icon(
+                    if (state.selectedThreadId != null) Icons.Rounded.ArrowBack else Icons.Rounded.Tag,
+                    contentDescription = if (state.selectedThreadId != null) "Back to channel" else "Channels",
+                    tint = SpacePalette.secondary,
+                )
+            }
+            Column(modifier = Modifier.weight(1f).clickable(onClick = onOpenChannelDrawer)) {
+                Text(channelTitle, color = SpacePalette.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    if (state.socketConnected) "Space · Connected" else "Space · Reconnecting",
+                    color = if (state.socketConnected) SpacePalette.success else SpacePalette.warning,
+                    fontSize = 10.sp,
+                )
+            }
+            IconButton(onClick = { onStartCall("audio") }, enabled = state.selectedRoomId != null) {
+                Icon(Icons.Rounded.Call, contentDescription = "Start call", tint = SpacePalette.accentBright)
+            }
+            IconButton(onClick = { onStartCall("video") }, enabled = state.selectedRoomId != null) {
+                Icon(Icons.Rounded.VideoCall, contentDescription = "Start video call", tint = SpacePalette.accentBright)
+            }
+            IconButton(onClick = onOpenMembers) {
+                Icon(Icons.Rounded.Groups, contentDescription = "Members", tint = SpacePalette.secondary)
+            }
+            if (activeGroup != null) {
+                IconButton(onClick = { showGroupManagement = true }) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "Group settings", tint = SpacePalette.secondary)
+                }
+            }
+            if (canOpenThreads) {
+                IconButton(onClick = { showThreadList = true }) {
+                    Icon(Icons.Rounded.Forum, contentDescription = "Threads", tint = SpacePalette.secondary)
+                }
+            }
+            if (selectedChannel?.kind?.equals("forum", ignoreCase = true) == true) {
+                IconButton(onClick = {
+                    forumPostTitle = ""
+                    forumPostTags = emptySet()
+                    showForumPostDialog = true
+                }) {
+                    Icon(Icons.Rounded.Add, contentDescription = "Create forum post", tint = SpacePalette.accentBright)
+                }
+            }
+        }
+        if (state.selectedRoomId.isNullOrBlank()) {
+            EmptyChat(onOpenChannelDrawer)
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                state = listState,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compactMessages) 0.dp else 3.dp),
+            ) {
+                itemsIndexed(state.messages, key = { _, message -> message.id }) { index, message ->
+                    val previous = state.messages.getOrNull(index - 1)
+                    val isNewDay = previous == null || !sameDay(previous.timestamp, message.timestamp)
+                    if (isNewDay) DateDivider(message.timestamp)
+                    MessageItem(
+                        message = message,
+                        customEmojis = state.customEmojis,
+                        ownMessage = message.senderId == state.user?.id,
+                        grouped = previous?.senderId == message.senderId && !isNewDay,
+                        onLongPress = { selectedForActions = message },
+                        onReply = { onReply(message) },
+                        onReact = { emoji -> onReact(message, emoji) },
+                        onAddReaction = {
+                            reactionTarget = message
+                            showEmojiPicker = true
+                        },
+                        onRetry = onRetryDecryption,
+                        autoPlayGifs = autoPlayGifs,
+                    )
+                }
+            }
+        }
+        state.replyTo?.let { reply ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SpacePalette.raised)
+                    .padding(start = 14.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Reply, null, tint = SpacePalette.accentBright, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Replying to ${reply.senderName}", color = SpacePalette.accentBright, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(reply.text, color = SpacePalette.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                IconButton(onClick = { onReply(null) }) {
+                    Icon(Icons.Rounded.Close, "Cancel reply", tint = SpacePalette.secondary)
+                }
+            }
+        }
+        if (recording || pendingVoice != null) {
+            VoiceRecordingBar(
+                recording = recording,
+                durationMs = if (recording) recordingDuration else pendingVoice?.second ?: 0L,
+                waveform = waveformSamples,
+                error = recorderError,
+                onCancel = {
+                    recorder.cancel()
+                    recording = false
+                    pendingVoice?.first?.path?.let { java.io.File(it).delete() }
+                    pendingVoice = null
+                    recorderError = null
+                    waveformSamples = emptyList()
+                },
+                onStop = {
+                    runCatching { recorder.finish() }
+                        .onSuccess { pendingVoice = Triple(it.first, it.second, waveformSamples); recording = false }
+                        .onFailure { recording = false; recorderError = it.message ?: "Could not save recording." }
+                },
+                onSend = {
+                    pendingVoice?.let { onVoiceSend(it.first, it.second, it.third) }
+                    pendingVoice = null
+                    waveformSamples = emptyList()
+                },
+            )
+        } else {
+            if (state.typingUsers.isNotEmpty()) {
+                Text(
+                    "${state.typingUsers.take(2).joinToString()} ${if (state.typingUsers.size == 1) "is" else "are"} typing…",
+                    color = SpacePalette.secondary,
+                    fontSize = 10.sp,
+                    modifier = Modifier.fillMaxWidth().background(SpacePalette.background).padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+            Composer(
+                draft = draft,
+                attachment = attachment,
+                isSending = state.isSending,
+                editing = messageBeingEdited != null,
+                onDraftChange = {
+                    draft = it
+                    onTyping(it.isNotBlank())
+                },
+                onAttach = { attachmentPicker.launch("*/*") },
+                onRemoveAttachment = { attachment = null },
+                onEmoji = { showEmojiPicker = true },
+                onGif = { showGifPicker = true },
+                onVoice = {
+                    microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                },
+                onSend = {
+                    val edit = messageBeingEdited
+                    if (edit != null) {
+                        onEdit(edit, draft)
+                        messageBeingEdited = null
+                    } else if (draft.isNotBlank() || attachment != null) {
+                        onSend(draft.trim(), attachment, null)
+                    }
+                    draft = ""
+                    attachment = null
+                    onTyping(false)
+                },
+                onCancelEdit = {
+                    messageBeingEdited = null
+                    draft = ""
+                },
+            )
+        }
+    }
+
+    selectedForActions?.let { message ->
+        ModalBottomSheet(
+            onDismissRequest = { selectedForActions = null },
+            containerColor = SpacePalette.panel,
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp)) {
+                Text("Message actions", color = SpacePalette.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                ActionRow("React", "＋") {
+                    reactionTarget = message
+                    showEmojiPicker = true
+                    selectedForActions = null
+                }
+                ActionRow("Reply", "↩") { onReply(message); selectedForActions = null }
+                ActionRow("Copy", "▢") {
+                    clipboard.setText(AnnotatedString(message.text))
+                    selectedForActions = null
+                }
+                if (message.senderId == state.user?.id) {
+                    ActionRow("Edit", "✎") {
+                        messageBeingEdited = message
+                        draft = message.text
+                        selectedForActions = null
+                    }
+                    ActionRow("Delete", "⌫", SpacePalette.danger) {
+                        showDeleteConfirmation = message
+                        selectedForActions = null
+                    }
+                }
+                if (canStartThread) {
+                    ActionRow("Start thread", "↳") {
+                        onCreateThread(message)
+                        selectedForActions = null
+                    }
+                }
+                val isSaved = state.savedMessages.any { it.messageId == message.id && it.kind == "star" }
+                ActionRow(if (isSaved) "Remove from Saved" else "Save message", "☆") {
+                    onToggleSavedMessage(message)
+                    selectedForActions = null
+                }
+                if (state.selectedSpaceId != null && (state.spacePermissions and (1 shl 7)) != 0) {
+                    val isPinned = message.id in state.channelPinnedMessageIds
+                    ActionRow(if (isPinned) "Unpin from channel" else "Pin in channel", "⌖") {
+                        onToggleChannelPin(message)
+                        selectedForActions = null
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+            }
+        }
+    }
+    if (showThreadList) {
+        ModalBottomSheet(
+            onDismissRequest = { showThreadList = false },
+            containerColor = SpacePalette.panel,
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp)) {
+                Text("Channel threads", color = SpacePalette.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Spacer(Modifier.height(8.dp))
+                if (state.threadsLoading) {
+                    CircularProgressIndicator(color = SpacePalette.accent, modifier = Modifier.size(24.dp))
+                } else {
+                    if (state.threads.isEmpty()) {
+                        Text("No threads", color = SpacePalette.secondary, fontSize = 13.sp)
+                    }
+                    state.threads.forEach { thread ->
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(
+                                    Modifier.weight(1f).clickable {
+                                        if (!thread.archived) {
+                                            onOpenThread(thread)
+                                            showThreadList = false
+                                        }
+                                    }.padding(vertical = 8.dp),
+                                ) {
+                                    Text(thread.title, color = if (thread.archived) SpacePalette.secondary else SpacePalette.text, fontSize = 14.sp)
+                                    Text(
+                                        when {
+                                            thread.archived -> "Archived"
+                                            thread.locked -> "Locked"
+                                            else -> "Active"
+                                        },
+                                        color = SpacePalette.secondary,
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                                val canManageThreads = (state.spacePermissions and (1 shl 23)) != 0
+                                if (canManageThreads || thread.createdBy == state.user?.id) {
+                                    TextButton(onClick = { onSetThreadArchived(thread.id, !thread.archived) }) {
+                                        Text(if (thread.archived) "Restore" else "Archive", color = SpacePalette.accentBright, fontSize = 11.sp)
+                                    }
+                                }
+                                if (canManageThreads) {
+                                    TextButton(onClick = { onSetThreadLocked(thread.id, !thread.locked) }) {
+                                        Text(if (thread.locked) "Unlock" else "Lock", color = SpacePalette.warning, fontSize = 11.sp)
+                                    }
+                                    TextButton(onClick = { pendingThreadDelete = thread }) {
+                                        Text("Delete", color = SpacePalette.danger, fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+            }
+        }
+    }
+    if (showGroupManagement && activeGroup != null) {
+        GroupManagementSheet(
+            group = activeGroup,
+            friends = state.friends,
+            currentUserId = state.user?.id,
+            onDismiss = { showGroupManagement = false },
+            onInvite = onInviteGroupMembers,
+            onSave = onUpdateGroupSettings,
+            onKick = onKickGroupMember,
+            onRole = onUpdateGroupRole,
+            onNickname = onSetGroupNickname,
+            onLeave = {
+                onLeaveGroup(activeGroup.roomId)
+                showGroupManagement = false
+            },
+        )
+    }
+    val forumChannel = selectedChannel?.takeIf { it.kind.equals("forum", ignoreCase = true) }
+    if (showForumPostDialog && forumChannel != null) {
+        AlertDialog(
+            onDismissRequest = { showForumPostDialog = false },
+            title = { Text("New forum post") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = forumPostTitle,
+                        onValueChange = { if (it.length <= 100) forumPostTitle = it },
+                        label = { Text("Post title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (forumChannel.forumTags.isNotEmpty()) {
+                        Text("Tags (up to 5)", color = SpacePalette.secondary, fontSize = 12.sp)
+                        forumChannel.forumTags.forEach { tag ->
+                            val checked = tag in forumPostTags
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    forumPostTags = if (checked) forumPostTags - tag
+                                    else if (forumPostTags.size < 5) forumPostTags + tag else forumPostTags
+                                },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { selected ->
+                                        forumPostTags = if (selected && forumPostTags.size < 5) {
+                                            forumPostTags + tag
+                                        } else forumPostTags - tag
+                                    },
+                                )
+                                Text(tag, color = SpacePalette.text, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = forumPostTitle.isNotBlank(),
+                    onClick = {
+                        onCreateForumPost(forumPostTitle.trim(), forumPostTags.toList())
+                        showForumPostDialog = false
+                    },
+                ) { Text("Create post") }
+            },
+            dismissButton = { TextButton(onClick = { showForumPostDialog = false }) { Text("Cancel") } },
+            containerColor = SpacePalette.panel,
+        )
+    }
+    pendingThreadDelete?.let { thread ->
+        AlertDialog(
+            onDismissRequest = { pendingThreadDelete = null },
+            title = { Text("Delete thread?") },
+            text = { Text("This permanently removes the thread and its history.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteThread(thread.id)
+                    pendingThreadDelete = null
+                }) { Text("Delete", color = SpacePalette.danger) }
+            },
+            dismissButton = { TextButton(onClick = { pendingThreadDelete = null }) { Text("Cancel") } },
+            containerColor = SpacePalette.panel,
+        )
+    }
+    showEmojiPicker.let { visible ->
+        if (visible) {
+            EmojiPickerSheet(
+                customEmojis = state.customEmojis,
+                onDismiss = { showEmojiPicker = false },
+                onEmojiSelected = { emoji ->
+                    val target = reactionTarget
+                    if (target != null) onReact(target, emoji) else draft += emoji
+                    reactionTarget = null
+                },
+            )
+        }
+    }
+    if (showGifPicker) {
+        GifPickerSheet(
+            onSearch = onSearchGifs,
+            onDismiss = { showGifPicker = false },
+            onSelect = { gif ->
+                onSend("", null, gif)
+                showGifPicker = false
+            },
+        )
+    }
+    showDeleteConfirmation?.let { message ->
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirmation = null },
+            title = { Text("Delete message?") },
+            text = { Text("This message will be removed for everyone in this conversation.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDelete(message)
+                    showDeleteConfirmation = null
+                }) { Text("Delete", color = SpacePalette.danger) }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteConfirmation = null }) { Text("Cancel") } },
+            containerColor = SpacePalette.panel,
+        )
+    }
+}
+
+@Composable
+private fun EmptyChat(onOpenChannels: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxSize().clickable(onClick = onOpenChannels).padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(Icons.Rounded.Tag, null, tint = SpacePalette.accent, modifier = Modifier.size(42.dp))
+        Spacer(Modifier.height(12.dp))
+        Text("Choose a channel", color = SpacePalette.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text("Open your Space list to jump into a conversation.", color = SpacePalette.secondary, fontSize = 13.sp)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GroupManagementSheet(
+    group: ConversationSummary,
+    friends: List<app.space.mobile.ui.SpaceUser>,
+    currentUserId: String?,
+    onDismiss: () -> Unit,
+    onInvite: (String, List<String>) -> Unit,
+    onSave: (String, String, String, Boolean?, Boolean?) -> Unit,
+    onKick: (String, String) -> Unit,
+    onRole: (String, String, String) -> Unit,
+    onNickname: (String, String, String) -> Unit,
+    onLeave: () -> Unit,
+) {
+    val currentMember = group.groupMembers.firstOrNull { it.userId == currentUserId }
+    val isOwner = currentMember?.role == "Owner"
+    var name by remember(group.roomId) { mutableStateOf(group.title) }
+    var description by remember(group.roomId) { mutableStateOf(group.groupDescription) }
+    var allowMemberAdds by remember(group.roomId) { mutableStateOf(group.allowMemberAdds) }
+    var allowMemberEditInfo by remember(group.roomId) { mutableStateOf(group.allowMemberEditInfo) }
+    var selectedInvites by remember(group.roomId) { mutableStateOf(emptySet<String>()) }
+    var nicknameDrafts by remember(group.roomId) {
+        mutableStateOf(group.groupMembers.associate { it.userId to (it.nickname ?: "") })
+    }
+    var kickTarget by remember { mutableStateOf<GroupMemberSummary?>(null) }
+    var transferTarget by remember { mutableStateOf<GroupMemberSummary?>(null) }
+    var confirmLeave by remember { mutableStateOf(false) }
+    val availableFriends = friends.filterNot { friend ->
+        group.groupMembers.any { it.userId == friend.id }
+    }
+    val canInvite = currentMember != null && (currentMember.role != "Member" || group.allowMemberAdds)
+    val remainingSlots = (10 - group.groupMembers.size).coerceAtLeast(0)
+
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpacePalette.panel) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Group settings", color = SpacePalette.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            OutlinedTextField(
+                value = name,
+                onValueChange = { if (it.length <= 100) name = it },
+                label = { Text("Group name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = description,
+                onValueChange = { if (it.length <= 500) description = it },
+                label = { Text("Description") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (isOwner) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = allowMemberAdds, onCheckedChange = { allowMemberAdds = it })
+                    Text("Members can invite friends", color = SpacePalette.text, fontSize = 13.sp)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = allowMemberEditInfo, onCheckedChange = { allowMemberEditInfo = it })
+                    Text("Members can edit group details", color = SpacePalette.text, fontSize = 13.sp)
+                }
+            }
+            val canEditDetails = isOwner || currentMember?.role == "Admin" || group.allowMemberEditInfo
+            if (canEditDetails && (name != group.title || description != group.groupDescription ||
+                    (isOwner && (allowMemberAdds != group.allowMemberAdds || allowMemberEditInfo != group.allowMemberEditInfo)))) {
+                Button(
+                    onClick = {
+                        onSave(
+                            group.roomId,
+                            name.trim(),
+                            description.trim(),
+                            if (isOwner) allowMemberAdds else null,
+                            if (isOwner) allowMemberEditInfo else null,
+                        )
+                    },
+                    enabled = name.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                ) {
+                    Text("Save group details")
+                }
+            }
+
+            Text("Members · ${group.groupMembers.size}/10", color = SpacePalette.text, fontWeight = FontWeight.SemiBold)
+            group.groupMembers.forEach { member ->
+                val canKick = currentMember?.role == "Owner" && member.userId != currentUserId ||
+                    currentMember?.role == "Admin" && member.role == "Member"
+                Column(
+                    Modifier.fillMaxWidth().background(SpacePalette.surface, RoundedCornerShape(12.dp)).padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                member.nickname?.takeIf(String::isNotBlank)
+                                    ?: member.displayName?.takeIf(String::isNotBlank)
+                                    ?: member.username,
+                                color = SpacePalette.text,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                            )
+                            Text("${member.username} · ${member.role}", color = SpacePalette.secondary, fontSize = 11.sp)
+                        }
+                        if (isOwner && member.userId != currentUserId && member.role != "Owner") {
+                            TextButton(onClick = {
+                                onRole(group.roomId, member.userId, if (member.role == "Admin") "Member" else "Admin")
+                            }) {
+                                Text(if (member.role == "Admin") "Demote" else "Make admin", color = SpacePalette.accentBright, fontSize = 11.sp)
+                            }
+                            TextButton(onClick = { transferTarget = member }) {
+                                Text("Transfer", color = SpacePalette.warning, fontSize = 11.sp)
+                            }
+                        }
+                        if (canKick) {
+                            TextButton(onClick = { kickTarget = member }) {
+                                Text("Remove", color = SpacePalette.danger, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                    val canEditNickname = isOwner || currentMember?.role == "Admin" || member.userId == currentUserId
+                    if (canEditNickname) {
+                        val nicknameValue = nicknameDrafts[member.userId].orEmpty()
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = nicknameValue,
+                                onValueChange = { value ->
+                                    nicknameDrafts = nicknameDrafts + (member.userId to value.take(32))
+                                },
+                                modifier = Modifier.weight(1f),
+                                label = { Text("Nickname") },
+                                singleLine = true,
+                            )
+                            if (nicknameValue != (member.nickname ?: "")) {
+                                TextButton(onClick = { onNickname(group.roomId, member.userId, nicknameValue.trim()) }) {
+                                    Text("Save", color = SpacePalette.accentBright)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (canInvite && remainingSlots > 0 && availableFriends.isNotEmpty()) {
+                Text("Invite friends", color = SpacePalette.text, fontWeight = FontWeight.SemiBold)
+                availableFriends.forEach { friend ->
+                    val checked = friend.id in selectedInvites
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            selectedInvites = if (checked) {
+                                selectedInvites - friend.id
+                            } else if (selectedInvites.size < remainingSlots) {
+                                selectedInvites + friend.id
+                            } else selectedInvites
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = { selected ->
+                                selectedInvites = if (selected && selectedInvites.size < remainingSlots) {
+                                    selectedInvites + friend.id
+                                } else selectedInvites - friend.id
+                            },
+                        )
+                        Text(friend.displayName ?: friend.username, color = SpacePalette.text, fontSize = 13.sp)
+                    }
+                }
+                Button(
+                    onClick = {
+                        onInvite(group.roomId, selectedInvites.toList())
+                        selectedInvites = emptySet()
+                    },
+                    enabled = selectedInvites.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                ) {
+                    Text("Invite selected")
+                }
+            }
+            TextButton(onClick = { confirmLeave = true }) {
+                Text("Leave group", color = SpacePalette.danger)
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+        kickTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { kickTarget = null },
+                title = { Text("Remove ${target.username}?") },
+                text = { Text("They will no longer be able to read or send messages in this group.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        onKick(group.roomId, target.userId)
+                        kickTarget = null
+                    }) { Text("Remove", color = SpacePalette.danger) }
+                },
+                dismissButton = { TextButton(onClick = { kickTarget = null }) { Text("Cancel") } },
+                containerColor = SpacePalette.panel,
+            )
+        }
+        transferTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { transferTarget = null },
+                title = { Text("Transfer group ownership?") },
+                text = { Text("${target.displayName ?: target.username} will become the owner, and you will become an admin.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        onRole(group.roomId, target.userId, "Owner")
+                        transferTarget = null
+                    }) { Text("Transfer", color = SpacePalette.warning) }
+                },
+                dismissButton = { TextButton(onClick = { transferTarget = null }) { Text("Cancel") } },
+                containerColor = SpacePalette.panel,
+            )
+        }
+        if (confirmLeave) {
+            AlertDialog(
+                onDismissRequest = { confirmLeave = false },
+                title = { Text("Leave this group?") },
+                text = { Text("You will need an invitation to join again.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmLeave = false
+                        onLeave()
+                    }) { Text("Leave", color = SpacePalette.danger) }
+                },
+                dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text("Cancel") } },
+                containerColor = SpacePalette.panel,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DateDivider(timestamp: Long) {
+    val label = remember(timestamp) {
+        SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date(timestamp))
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f).height(1.dp).background(SpacePalette.border))
+        Text(label, color = SpacePalette.secondary, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 10.dp))
+        Box(Modifier.weight(1f).height(1.dp).background(SpacePalette.border))
+    }
+}
+
+@Composable
+private fun MessageItem(
+    message: MessageSummary,
+    customEmojis: List<app.space.mobile.ui.CustomSpaceEmojiSummary>,
+    ownMessage: Boolean,
+    grouped: Boolean,
+    onLongPress: () -> Unit,
+    onReply: () -> Unit,
+    onReact: (String) -> Unit,
+    onAddReaction: () -> Unit,
+    onRetry: () -> Unit,
+    autoPlayGifs: Boolean,
+) {
+    var horizontalDistance by remember(message.id) { mutableFloatStateOf(0f) }
+    var playGif by remember(message.id) { mutableStateOf(false) }
+    val context = LocalContext.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerInput(message.id) {
+                detectHorizontalDragGestures(
+                    onHorizontalDrag = { _, dragAmount -> horizontalDistance += dragAmount },
+                    onDragEnd = {
+                        if (horizontalDistance > 80.dp.toPx()) {
+                            onReply()
+                            val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+                            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                                vibrator?.vibrate(android.os.VibrationEffect.createOneShot(16, 45))
+                            }
+                        }
+                        horizontalDistance = 0f
+                    },
+                    onDragCancel = { horizontalDistance = 0f },
+                )
+            }
+            .padding(top = if (grouped) 1.dp else 10.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        if (grouped) {
+            Spacer(Modifier.width(38.dp))
+        } else {
+            Avatar(url = message.senderAvatar, name = message.senderName, size = 32.dp)
+            Spacer(Modifier.width(9.dp))
+        }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (ownMessage) SpacePalette.accent.copy(alpha = 0.055f) else Color.Transparent)
+                .combinedMessagePress(onLongPress)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        ) {
+            if (!grouped) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(message.senderName, color = if (ownMessage) SpacePalette.accentBright else SpacePalette.text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(7.dp))
+                    Text(SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(message.timestamp)), color = SpacePalette.secondary.copy(alpha = 0.75f), fontSize = 10.sp)
+                    if (message.edited) Text("  edited", color = SpacePalette.secondary, fontSize = 9.sp)
+                }
+            }
+            if (message.decryptionError) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 5.dp).background(SpacePalette.warning.copy(alpha = 0.1f), RoundedCornerShape(9.dp)).padding(9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Couldn't decrypt this message.", color = SpacePalette.warning, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onRetry) { Text("Retry", color = SpacePalette.accentBright, fontSize = 11.sp) }
+                }
+            } else {
+                if (message.text.isNotBlank()) {
+                    val richText = remember(message.text, customEmojis) {
+                        message.text.withCustomSpaceEmojis(customEmojis)
+                    }
+                    Text(
+                        richText.first,
+                        inlineContent = richText.second,
+                        color = SpacePalette.text.copy(alpha = 0.94f),
+                        fontSize = 14.sp,
+                        lineHeight = 19.sp,
+                    )
+                }
+                message.attachments.forEach { media ->
+                    ChatAttachment(
+                        media = media,
+                        autoPlayGif = autoPlayGifs || playGif,
+                        onPlayGif = { playGif = true },
+                    )
+                }
+                if (message.reactions.isNotEmpty()) {
+                    Row(modifier = Modifier.padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        message.reactions.forEach { reaction ->
+                            ReactionChip(reaction = reaction, onClick = { onReact(reaction.emoji) })
+                        }
+                        AddReactionChip(onClick = onAddReaction)
+                    }
+                } else {
+                    AddReactionChip(onClick = onAddReaction, modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+        }
+    }
+}
+
+private fun String.withCustomSpaceEmojis(
+    customEmojis: List<app.space.mobile.ui.CustomSpaceEmojiSummary>,
+): Pair<AnnotatedString, Map<String, InlineTextContent>> {
+    val tokens = customEmojis.associateBy { ":sp${it.spaceId}_${it.name}:" }
+    val inlineContent = mutableMapOf<String, InlineTextContent>()
+    val annotated = buildAnnotatedString {
+        val tokenRegex = Regex(":[^\\s:]+:")
+        var cursor = 0
+        tokenRegex.findAll(this@withCustomSpaceEmojis).forEach { match ->
+            val emoji = tokens[match.value] ?: return@forEach
+            append(this@withCustomSpaceEmojis.substring(cursor, match.range.first))
+            val contentId = "space-emoji-${emoji.id}"
+            appendInlineContent(contentId, match.value)
+            inlineContent[contentId] = InlineTextContent(
+                Placeholder(1.15.em, 1.15.em, PlaceholderVerticalAlign.Center),
+            ) {
+                AsyncImage(
+                    model = emoji.url,
+                    contentDescription = ":${emoji.name}:",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            cursor = match.range.last + 1
+        }
+        append(this@withCustomSpaceEmojis.substring(cursor))
+    }
+    return annotated to inlineContent
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.combinedMessagePress(onLongPress: () -> Unit): Modifier =
+    combinedClickable(
+        onClick = {},
+        onLongClick = onLongPress,
+    )
+
+@Composable
+private fun ReactionChip(reaction: ReactionSummary, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (reaction.reactedByMe) SpacePalette.accent.copy(alpha = 0.2f) else SpacePalette.surface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(reaction.emoji, fontSize = 14.sp)
+        Spacer(Modifier.width(4.dp))
+        Text(reaction.count.toString(), color = if (reaction.reactedByMe) SpacePalette.accentBright else SpacePalette.secondary, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun AddReactionChip(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(SpacePalette.surface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        Icon(Icons.Rounded.Add, "Add reaction", tint = SpacePalette.secondary, modifier = Modifier.size(16.dp))
+    }
+}
+
+@Composable
+private fun Avatar(url: String?, name: String, size: androidx.compose.ui.unit.Dp) {
+    if (url.isNullOrBlank()) {
+        Box(
+            modifier = Modifier.size(size).background(SpacePalette.raised, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(name.take(1).uppercase(), color = SpacePalette.accentBright, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        }
+    } else {
+        AsyncImage(
+            model = url,
+            contentDescription = name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(size).clip(CircleShape),
+        )
+    }
+}
+
+@Composable
+private fun Composer(
+    draft: String,
+    attachment: Uri?,
+    isSending: Boolean,
+    editing: Boolean,
+    onDraftChange: (String) -> Unit,
+    onAttach: () -> Unit,
+    onRemoveAttachment: () -> Unit,
+    onEmoji: () -> Unit,
+    onGif: () -> Unit,
+    onVoice: () -> Unit,
+    onSend: () -> Unit,
+    onCancelEdit: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(SpacePalette.panel)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        if (editing) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Editing message", color = SpacePalette.accentBright, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                IconButton(onClick = onCancelEdit, modifier = Modifier.size(30.dp)) { Icon(Icons.Rounded.Close, "Cancel edit", tint = SpacePalette.secondary) }
+            }
+        }
+        if (attachment != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp).background(SpacePalette.raised, RoundedCornerShape(9.dp)).padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.AttachFile, null, tint = SpacePalette.accentBright, modifier = Modifier.size(16.dp))
+                Text(attachment.lastPathSegment ?: "Attachment selected", color = SpacePalette.text, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                IconButton(onClick = onRemoveAttachment, modifier = Modifier.size(28.dp)) { Icon(Icons.Rounded.Close, "Remove attachment", tint = SpacePalette.secondary) }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(SpacePalette.surface, RoundedCornerShape(18.dp))
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            IconButton(onClick = onAttach, modifier = Modifier.size(38.dp)) { Icon(Icons.Rounded.Add, "Attach file", tint = SpacePalette.accentBright) }
+            Box(modifier = Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 10.dp)) {
+                if (draft.isEmpty()) Text("Message Space", color = SpacePalette.secondary.copy(alpha = 0.75f), fontSize = 14.sp)
+                BasicTextField(
+                    value = draft,
+                    onValueChange = onDraftChange,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = SpacePalette.text),
+                    maxLines = 5,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                    keyboardActions = KeyboardActions(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            IconButton(onClick = onGif, modifier = Modifier.size(34.dp)) { Icon(Icons.Rounded.GifBox, "Choose GIF", tint = SpacePalette.accentBright, modifier = Modifier.size(21.dp)) }
+            IconButton(onClick = onEmoji, modifier = Modifier.size(34.dp)) { Icon(Icons.Rounded.EmojiEmotions, "Choose emoji", tint = SpacePalette.secondary, modifier = Modifier.size(20.dp)) }
+            if (draft.isBlank() && attachment == null) {
+                IconButton(onClick = onVoice, modifier = Modifier.size(38.dp)) { Icon(Icons.Rounded.Mic, "Record voice message", tint = SpacePalette.secondary) }
+            } else {
+                IconButton(onClick = onSend, enabled = !isSending, modifier = Modifier.size(38.dp)) {
+                    if (isSending) CircularProgressIndicator(modifier = Modifier.size(19.dp), strokeWidth = 2.dp, color = SpacePalette.accent)
+                    else Icon(Icons.Rounded.Send, "Send message", tint = SpacePalette.accentBright)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceRecordingBar(
+    recording: Boolean,
+    durationMs: Long,
+    waveform: List<Int>,
+    error: String?,
+    onCancel: () -> Unit,
+    onStop: () -> Unit,
+    onSend: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth().background(SpacePalette.panel).padding(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().background(SpacePalette.surface, RoundedCornerShape(15.dp)).padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(if (recording) Icons.Rounded.Mic else Icons.Rounded.MicOff, null, tint = if (recording) SpacePalette.crimson else SpacePalette.accent)
+            Spacer(Modifier.width(7.dp))
+            Text(
+                if (recording) "Recording · ${formatDuration(durationMs)}" else "Voice message · ${formatDuration(durationMs)}",
+                color = SpacePalette.text,
+                fontSize = 13.sp,
+                modifier = Modifier.weight(1f),
+            )
+            Row(
+                modifier = Modifier.weight(0.8f).height(24.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                waveform.takeLast(18).forEach { sample ->
+                    Box(
+                        modifier = Modifier
+                            .width(2.dp)
+                            .height((4 + sample * 0.18f).dp)
+                            .background(SpacePalette.accentBright, RoundedCornerShape(2.dp)),
+                    )
+                }
+            }
+            IconButton(onClick = onCancel) { Icon(Icons.Rounded.Close, "Cancel recording", tint = SpacePalette.danger) }
+            IconButton(onClick = if (recording) onStop else onSend) {
+                Icon(if (recording) Icons.Rounded.Stop else Icons.Rounded.Send, if (recording) "Finish recording" else "Send voice message", tint = SpacePalette.accentBright)
+            }
+        }
+        error?.let { Text(it, color = SpacePalette.danger, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp)) }
+    }
+}
+
+@Composable
+private fun ActionRow(label: String, symbol: String, color: Color = SpacePalette.text, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(symbol, color = color, fontSize = 18.sp, modifier = Modifier.width(32.dp))
+        Text(label, color = color, fontSize = 15.sp)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GifPickerSheet(
+    onSearch: (String, (List<GifSummary>, String?) -> Unit) -> Unit,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<GifSummary>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var gifError by remember { mutableStateOf<String?>(null) }
+    var searchRequestId by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+
+    fun search(term: String) {
+        val requestId = ++searchRequestId
+        loading = true
+        gifError = null
+        scope.launch {
+            delay(250)
+            onSearch(term) { gifs, error ->
+                if (requestId == searchRequestId) {
+                    results = gifs
+                    gifError = error
+                    loading = false
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { search("") }
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpacePalette.panel) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
+            Text("GIFs", color = SpacePalette.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it; search(it) },
+                    placeholder = { Text("Search GIFs") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = SpacePalette.text,
+                        unfocusedTextColor = SpacePalette.text,
+                        focusedBorderColor = SpacePalette.accent,
+                        unfocusedBorderColor = SpacePalette.border,
+                    ),
+                )
+            }
+            androidx.compose.foundation.lazy.LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 6.dp),
+            ) {
+                items(listOf("Trending", "Anime", "Reaction", "Space", "Pets")) { category ->
+                    Text(
+                        category,
+                        color = SpacePalette.secondary,
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SpacePalette.surface)
+                            .clickable {
+                                query = if (category == "Trending") "" else category.lowercase()
+                                search(query)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                    )
+                }
+            }
+            gifError?.let { Text(it, color = SpacePalette.warning, fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp)) }
+            if (loading) {
+                Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = SpacePalette.accent)
+                }
+            } else {
+                androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                    columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
+                    modifier = Modifier.height(330.dp).padding(top = 10.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    androidx.compose.foundation.lazy.grid.items(results) { gif ->
+                        AsyncImage(
+                            model = gif.preview,
+                            contentDescription = gif.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(12.dp)).clickable { onSelect(gif.url) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatAttachment(
+    media: app.space.mobile.ui.AttachmentSummary,
+    autoPlayGif: Boolean,
+    onPlayGif: () -> Unit,
+) {
+    val context = LocalContext.current
+    var decryptedFile by remember(media.url, media.mediaKeyB64) { mutableStateOf<File?>(null) }
+    var failure by remember(media.url, media.mediaKeyB64) { mutableStateOf<String?>(null) }
+    val keyB64 = media.mediaKeyB64
+    val ivB64 = media.mediaIvB64
+    val encrypted = !keyB64.isNullOrBlank() && !ivB64.isNullOrBlank()
+    var decryptAttempt by remember(media.url, keyB64, ivB64) { mutableIntStateOf(0) }
+
+    LaunchedEffect(media.url, keyB64, ivB64, decryptAttempt) {
+        if (keyB64.isNullOrBlank() || ivB64.isNullOrBlank()) return@LaunchedEffect
+        try {
+            decryptedFile = withContext(Dispatchers.IO) {
+                val request = Request.Builder().url(media.url).get().build()
+                val ciphertext = OkHttpClient().newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) error("Attachment download failed with HTTP ${response.code}.")
+                    response.body?.bytes() ?: error("Attachment download returned no data.")
+                }
+                val key = Base64.decode(keyB64, Base64.DEFAULT)
+                val iv = Base64.decode(ivB64, Base64.DEFAULT)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+                val plaintext = cipher.doFinal(ciphertext)
+                val extension = media.mediaType.substringAfter('/', "bin").substringBefore(';')
+                    .replace(Regex("[^A-Za-z0-9]"), "")
+                    .take(8)
+                    .ifBlank { "bin" }
+                File.createTempFile("space-dec-", ".$extension", context.cacheDir).apply {
+                    writeBytes(plaintext)
+                }
+            }
+            failure = null
+        } catch (error: Exception) {
+            failure = error.message ?: "Could not decrypt this attachment."
+        }
+    }
+
+    DisposableEffect(decryptedFile) {
+        onDispose { decryptedFile?.delete() }
+    }
+
+    if (encrypted && decryptedFile == null) {
+        if (failure != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Couldn't decrypt attachment.", color = SpacePalette.warning, fontSize = 12.sp)
+                TextButton(onClick = { failure = null; decryptAttempt += 1 }) {
+                    Text("Retry", color = SpacePalette.accentBright, fontSize = 12.sp)
+                }
+            }
+        } else {
+            CircularProgressIndicator(
+                modifier = Modifier.padding(vertical = 8.dp).size(20.dp),
+                color = SpacePalette.accent,
+                strokeWidth = 2.dp,
+            )
+        }
+        return
+    }
+    val url = decryptedFile?.toURI()?.toString() ?: media.url
+    val isGif = media.mediaType.contains("gif", ignoreCase = true) ||
+        media.url.substringBefore("?").endsWith(".gif", ignoreCase = true)
+    when {
+        media.mediaType.startsWith("audio/") -> VoiceAudioPlayer(url, media.waveform)
+        media.mediaType.startsWith("video/") -> MessageVideoPlayer(url)
+        isGif && !autoPlayGif -> Surface(
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(90.dp).clickable(onClick = onPlayGif),
+            color = SpacePalette.surface,
+            shape = RoundedCornerShape(13.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.PlayArrow, null, tint = SpacePalette.accentBright)
+                Text("Play GIF", color = SpacePalette.text, fontSize = 12.sp)
+            }
+        }
+        else -> AsyncImage(
+            model = url,
+            contentDescription = media.name.ifBlank { if (isGif) "Animated GIF" else "Message attachment" },
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(210.dp).clip(RoundedCornerShape(13.dp)),
+        )
+    }
+}
+
+@Composable
+private fun MessageVideoPlayer(url: String) {
+    val context = LocalContext.current
+    val player = remember(url) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(Uri.parse(url)))
+            prepare()
+        }
+    }
+    DisposableEffect(player) {
+        onDispose { player.release() }
+    }
+    AndroidView(
+        factory = { viewContext ->
+            PlayerView(viewContext).apply {
+                this.player = player
+                useController = true
+            }
+        },
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(210.dp).clip(RoundedCornerShape(13.dp)),
+    )
+}
+
+@Composable
+private fun VoiceAudioPlayer(url: String, waveform: List<Int> = emptyList()) {
+    val context = LocalContext.current
+    var playing by remember(url) { mutableStateOf(false) }
+    var position by remember(url) { mutableFloatStateOf(0f) }
+    var duration by remember(url) { mutableFloatStateOf(1f) }
+    val settings = remember(context) { context.getSharedPreferences("space_settings_v2", Context.MODE_PRIVATE) }
+    val initialSpeed = remember(url) {
+        when (settings.getString("voice_speed", "1x")) {
+            "1.5x" -> 1.5f
+            "2x" -> 2f
+            else -> 1f
+        }
+    }
+    var speed by remember(url) { mutableFloatStateOf(initialSpeed) }
+    var prepared by remember(url) { mutableStateOf(false) }
+    val player = remember(url) { MediaPlayer() }
+
+    DisposableEffect(url) {
+        runCatching {
+            player.setDataSource(context, Uri.parse(url))
+            player.setOnPreparedListener {
+                duration = it.duration.coerceAtLeast(1).toFloat()
+                prepared = true
+            }
+            player.setOnCompletionListener { playing = false; position = 0f }
+            player.prepareAsync()
+        }
+        onDispose { runCatching { player.stop() }; player.release() }
+    }
+    LaunchedEffect(playing) {
+        while (playing) {
+            position = player.currentPosition.toFloat()
+            delay(180)
+        }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp).background(SpacePalette.surface, RoundedCornerShape(13.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = {
+            if (playing) {
+                player.pause()
+                playing = false
+            } else if (prepared) {
+                player.start()
+                playing = true
+            }
+        }) {
+            Icon(if (playing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, if (playing) "Pause voice message" else "Play voice message", tint = SpacePalette.accentBright)
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            if (waveform.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(22.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    waveform.take(48).forEachIndexed { index, sample ->
+                        val progress = position / duration.coerceAtLeast(1f)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight((0.2f + sample.coerceIn(0, 100) / 125f).coerceIn(0.2f, 1f))
+                                .background(
+                                    if (index.toFloat() / waveform.size <= progress) SpacePalette.accentBright else SpacePalette.secondary,
+                                    RoundedCornerShape(2.dp),
+                                ),
+                        )
+                    }
+                }
+            }
+            Slider(
+                value = position.coerceIn(0f, duration),
+                onValueChange = { position = it },
+                onValueChangeFinished = { player.seekTo(position.toInt()) },
+                valueRange = 0f..duration.coerceAtLeast(1f),
+            )
+            Text("${formatDuration(position.toLong())} / ${formatDuration(duration.toLong())}", color = SpacePalette.secondary, fontSize = 10.sp)
+        }
+        TextButton(onClick = {
+            speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; else -> 1f }
+            runCatching { player.playbackParams = player.playbackParams.setSpeed(speed) }
+        }) {
+            Text("${speed}x", color = SpacePalette.accentBright, fontSize = 11.sp)
+        }
+    }
+}
+
+private fun sameDay(first: Long, second: Long): Boolean {
+    val format = SimpleDateFormat("yyyyMMdd", Locale.ROOT)
+    return format.format(Date(first)) == format.format(Date(second))
+}
+
+private fun formatDuration(ms: Long): String {
+    val seconds = (ms / 1000).coerceAtLeast(0)
+    return "%d:%02d".format(seconds / 60, seconds % 60)
+}

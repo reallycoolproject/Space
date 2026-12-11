@@ -41,6 +41,8 @@ lerna-debug.log*
 .expo-shared/
 .claude/
 scratch/
+android-native/.gradle/
+android-native/local.properties
 
 # OS and Editor files
 .DS_Store

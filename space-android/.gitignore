@@ -1,0 +1,5 @@
+.gradle/
+**/build/
+local.properties
+app/src/main/jniLibs/arm64-v8a/libspace_core.so
+app/src/main/java/uniffi/space_core/space_core.kt

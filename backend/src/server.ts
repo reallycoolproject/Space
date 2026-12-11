@@ -14,6 +14,7 @@ import rateLimit from 'express-rate-limit';
 import Ticket from './models/Ticket';
 import { emitMessageNotifications } from './utils/messageNotifications';
 import notificationsRoutes from './routes/notifications';
+import gifsRoutes from './routes/gifs';
 import spacesRoutes from './routes/spaces';
 import { Space } from './models/Space';
 import { SpaceAuditLog } from './models/SpaceAuditLog';
@@ -125,6 +126,7 @@ app.use('/uploads', express.static(uploadsDir));
 app.use('/api/', apiLimiter);
 app.use('/api/auth', authRoutes);
 app.use('/api/notifications', notificationsRoutes);
+app.use('/api/gifs', gifsRoutes);
 app.use('/api/tickets', ticketRoutes);
 app.use('/api/support/tickets', ticketRoutes);
 import messagesRoutes from './routes/messages';
@@ -305,7 +307,7 @@ io.on('connection', (socket) => {
       if (!isEncryptedEnvelope(content) || !user?.userId) return;
 
       // Stop typing indicator immediately when message is sent
-      socket.to(roomId).emit('typing:indicator', { userId: user.userId, username: user.username, isTyping: false });
+      socket.to(roomId).emit('typing:indicator', { roomId, userId: user.userId, username: user.username, isTyping: false });
 
       const participantIds = roomId.split('_');
       if (participantIds.length === 2 && participantIds.includes(user.userId)) {
@@ -437,14 +439,14 @@ io.on('connection', (socket) => {
     const { roomId } = data;
     if (roomId && user?.userId && await canAccessRoom(user.userId, roomId)) {
       if (!socket.rooms.has(roomId)) socket.join(roomId);
-      socket.to(roomId).emit('typing:indicator', { userId: user.userId, username: user.username, isTyping: true });
+      socket.to(roomId).emit('typing:indicator', { roomId, userId: user.userId, username: user.username, isTyping: true });
     }
   });
 
   socket.on('typing:stop', async (data) => {
     const { roomId } = data;
     if (roomId && user?.userId && await canAccessRoom(user.userId, roomId)) {
-      socket.to(roomId).emit('typing:indicator', { userId: user.userId, username: user.username, isTyping: false });
+      socket.to(roomId).emit('typing:indicator', { roomId, userId: user.userId, username: user.username, isTyping: false });
     }
   });
 

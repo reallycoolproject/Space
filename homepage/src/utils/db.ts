@@ -58,114 +58,84 @@ export function getLocalPublicKey(userId: string): string | null {
 export async function savePrivateKeyToDB(userId: string, privateKey: CryptoKey, publicKeyPem?: string): Promise<void> {
   if (!userId || !privateKey) return;
 
-  // 1. Save to LocalStorage and SessionStorage (Synchronous & resilient across browser refresh)
+  const db = await openDB();
   try {
-    const subtle = getSubtleCrypto();
-    const exported = await subtle.exportKey('pkcs8', privateKey);
-    const pkcs8Base64 = arrayBufferToBase64(exported);
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(`aether_e2ee_pkcs8_${userId}`, pkcs8Base64);
-    }
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      window.sessionStorage.setItem(`aether_e2ee_pkcs8_${userId}`, pkcs8Base64);
-    }
-    if (publicKeyPem) {
-      saveLocalPublicKey(userId, publicKeyPem);
-    }
-  } catch (err) {
-    console.warn('Could not export private key to localStorage:', err);
-  }
-
-  // 2. Save to IndexedDB with automatic connection closing
-  try {
-    const db = await openDB();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction('keys', 'readwrite');
       const store = tx.objectStore('keys');
       store.put(privateKey, `aether_priv_key_${userId}`);
-      if (publicKeyPem) {
-        store.put(publicKeyPem, `aether_pub_key_${userId}`);
-      }
-      tx.oncomplete = () => {
-        db.close();
-        resolve();
-      };
-      tx.onerror = (e) => {
-        db.close();
-        reject(e);
-      };
-      tx.onabort = () => {
-        db.close();
-        resolve();
-      };
+      if (publicKeyPem) store.put(publicKeyPem, `aether_pub_key_${userId}`);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Could not save the private key to IndexedDB.'));
+      tx.onabort = () => reject(tx.error || new Error('Private-key storage was cancelled.'));
     });
-  } catch (err) {
-    console.warn('IndexedDB savePrivateKey error:', err);
+  } finally {
+    db.close();
   }
+
+  if (publicKeyPem) saveLocalPublicKey(userId, publicKeyPem);
+  removeLegacyPrivateKey(userId);
 }
 
 export const saveKeyPairToDB = savePrivateKeyToDB;
 
+function legacyPrivateKey(userId: string): string | null {
+  try {
+    return window.localStorage?.getItem(`aether_e2ee_pkcs8_${userId}`) ||
+      window.sessionStorage?.getItem(`aether_e2ee_pkcs8_${userId}`) || null;
+  } catch {
+    return null;
+  }
+}
+
+function removeLegacyPrivateKey(userId: string): void {
+  try {
+    window.localStorage?.removeItem(`aether_e2ee_pkcs8_${userId}`);
+    window.sessionStorage?.removeItem(`aether_e2ee_pkcs8_${userId}`);
+  } catch (error) {
+    console.warn('Could not remove a legacy plaintext private-key copy.', error);
+  }
+}
+
 export async function getPrivateKeyFromDB(userId: string): Promise<CryptoKey | null> {
   if (!userId) return null;
 
-  // 1. Fast path: Check localStorage or sessionStorage (Immediate, 0ms, unaffected by DB locks)
+  const db = await openDB();
+  let key: CryptoKey | null;
   try {
-    const storedPkcs8 = (typeof window !== 'undefined' && window.localStorage?.getItem(`aether_e2ee_pkcs8_${userId}`)) ||
-                        (typeof window !== 'undefined' && window.sessionStorage?.getItem(`aether_e2ee_pkcs8_${userId}`));
-    if (storedPkcs8) {
-      const subtle = getSubtleCrypto();
-      const key = await subtle.importKey(
-        'pkcs8',
-        base64ToArrayBuffer(storedPkcs8),
-        { name: 'RSA-OAEP', hash: 'SHA-256' },
-        true,
-        ['decrypt']
-      );
-      if (key) return key;
-    }
-  } catch (err) {
-    console.warn('Failed to restore private key from localStorage:', err);
-  }
-
-  // 2. Secondary path: Check IndexedDB
-  try {
-    const db = await openDB();
-    const key = await new Promise<CryptoKey | null>((resolve) => {
-      try {
-        const tx = db.transaction('keys', 'readonly');
-        const store = tx.objectStore('keys');
-        const getReq = store.get(`aether_priv_key_${userId}`);
-        getReq.onsuccess = () => {
-          const res = getReq.result || null;
-          db.close();
-          resolve(res);
-        };
-        getReq.onerror = () => {
-          db.close();
-          resolve(null);
-        };
-      } catch {
-        db.close();
-        resolve(null);
-      }
+    key = await new Promise<CryptoKey | null>((resolve, reject) => {
+      const tx = db.transaction('keys', 'readonly');
+      const getReq = tx.objectStore('keys').get(`aether_priv_key_${userId}`);
+      getReq.onsuccess = () => resolve(getReq.result || null);
+      getReq.onerror = () => reject(getReq.error || new Error('Could not read the private key from IndexedDB.'));
     });
-
-    if (key) {
-      // Sync back to localStorage for next instant load
-      try {
-        const subtle = getSubtleCrypto();
-        const exported = await subtle.exportKey('pkcs8', key);
-        const pkcs8Base64 = arrayBufferToBase64(exported);
-        window.localStorage?.setItem(`aether_e2ee_pkcs8_${userId}`, pkcs8Base64);
-      } catch {}
-      return key;
-    }
-  } catch (err) {
-    console.warn('IndexedDB getPrivateKey error:', err);
+  } finally {
+    db.close();
   }
 
-  return null;
+  if (key) {
+    removeLegacyPrivateKey(userId);
+    return key;
+  }
+
+  const legacy = legacyPrivateKey(userId);
+  if (!legacy) return null;
+  let migratedKey: CryptoKey;
+  try {
+    migratedKey = await getSubtleCrypto().importKey(
+      'pkcs8',
+      base64ToArrayBuffer(legacy),
+      { name: 'RSA-OAEP', hash: 'SHA-256' },
+      true,
+      ['decrypt']
+    );
+  } catch (error) {
+    removeLegacyPrivateKey(userId);
+    console.warn('Could not migrate a legacy plaintext private key into IndexedDB.', error);
+    return null;
+  }
+  await savePrivateKeyToDB(userId, migratedKey, getLocalPublicKey(userId) || undefined);
+  return migratedKey;
 }
 
 export function cacheSentMessageMemory(id: string, plainText: string): void {

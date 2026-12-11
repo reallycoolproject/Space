@@ -2,8 +2,41 @@ import express from 'express';
 import mongoose from 'mongoose';
 import requireAuth from '../middleware/auth';
 import { Notification } from '../models/Notification';
+import { PushDeviceToken } from '../models/PushDeviceToken';
 
 const router = express.Router();
+
+router.post('/devices', requireAuth, async (req: any, res: any) => {
+  const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+  if (!token || token.length > 4096) {
+    return res.status(400).json({ ok: false, message: 'A valid push token is required.' });
+  }
+  try {
+    await PushDeviceToken.findOneAndUpdate(
+      { token },
+      { $set: { userId: req.user.userId, platform: 'android' } },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error('Failed to register mobile push token', error);
+    return res.status(500).json({ ok: false, message: 'Could not register push notifications.' });
+  }
+});
+
+router.delete('/devices', requireAuth, async (req: any, res: any) => {
+  const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+  if (!token || token.length > 4096) {
+    return res.status(400).json({ ok: false, message: 'A valid push token is required.' });
+  }
+  try {
+    await PushDeviceToken.deleteOne({ userId: req.user.userId, token });
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error('Failed to unregister mobile push token', error);
+    return res.status(500).json({ ok: false, message: 'Could not unregister push notifications.' });
+  }
+});
 
 router.get('/', requireAuth, async (req: any, res: any) => {
   try {

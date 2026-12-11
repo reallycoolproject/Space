@@ -13,7 +13,7 @@ const UserProfileModal = lazy(() => import('./UserProfileModal').then(m => ({ de
 import { playNotificationSound, getFriendCustomSounds } from '../utils/soundEffects'
 import { useDeviceDetection } from '../hooks/useDeviceDetection'
 import { API_BASE, SOCKET_URL } from '../config'
-import { decryptText } from '../utils/crypto'
+import { decryptText, encryptMessagePayload } from '../utils/crypto'
 import { CallProvider } from '../calls/CallContext'
 import { CallOverlay } from '../calls/CallOverlay'
 import { useThemeCustomization } from '../contexts/ThemeContext'
@@ -21,6 +21,7 @@ const PinnedPanel = lazy(() => import('./common/PinnedPanel').then(m => ({ defau
 import { removeSavedMessage, getSavedMessages, type SavedMessageItem } from '../utils/pins'
 import { setCachedSpaceAssets } from '../utils/spaceAssetsCache'
 import { ActiveNowPanel } from './common/ActiveNowPanel'
+import { getLocalPublicKey } from '../utils/db'
 
 const formatConversationTime = (value: string | Date) => {
   const date = new Date(value)
@@ -397,7 +398,10 @@ export default function Dashboard() {
       const response = await fetch(`${API_BASE}/api/auth/friends`, { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } })
       const data = await response.json()
       if (data.ok) setFriends(data.friends)
-    } catch (e) { console.error(e) }
+    } catch (e) {
+      console.error(e)
+      showToast(e instanceof Error ? e.message : 'Could not decline this request.', 'error')
+    }
   }
 
   const loadMessageNotifications = async () => {
@@ -468,6 +472,31 @@ export default function Dashboard() {
     })
   }, [privateKey, decryptConversationList])
 
+  useEffect(() => {
+    if (!privateKey || !user?.userId) return
+    let cancelled = false
+    const pending = messageRequests.filter((request: any) => !request.decrypted)
+    if (!pending.length) return
+    void Promise.all(pending.map(async (request: any) => {
+      try {
+        const envelope = typeof request.content === 'string' ? JSON.parse(request.content) : request.content
+        if (envelope?.e2ee !== true || typeof envelope.r !== 'string' || typeof envelope.s !== 'string') {
+          return { ...request, content: 'Legacy request is not end-to-end encrypted and cannot be accepted securely.', decryptionError: true, decrypted: true }
+        }
+        const plaintext = await decryptText(request.content, privateKey, user.userId)
+        const payload = JSON.parse(plaintext)
+        return { ...request, content: typeof payload.text === 'string' ? payload.text : plaintext, decryptionError: false, decrypted: true }
+      } catch {
+        return { ...request, content: 'This request could not be decrypted. Do not accept it as a secure message.', decryptionError: true, decrypted: true }
+      }
+    })).then(decrypted => {
+      if (cancelled) return
+      const byId = new Map(decrypted.map((request: any) => [request.id, request]))
+      setMessageRequests(current => current.map((request: any) => byId.get(request.id) || request))
+    })
+    return () => { cancelled = true }
+  }, [messageRequests, privateKey, user?.userId])
+
   const loadConversations = async () => {
     try {
       const response = await fetch(`${API_BASE}/api/auth/conversations`, { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } })
@@ -476,7 +505,10 @@ export default function Dashboard() {
         const withPreviews = await decryptConversationList(data.conversations, privateKeyRef.current)
         setConversations(withPreviews)
       }
-    } catch (e) { console.error(e) }
+    } catch (e) {
+      console.error(e)
+      showToast(e instanceof Error ? e.message : 'Could not accept this request.', 'error')
+    }
   }
 
   const loadSpaces = async () => {
@@ -862,28 +894,47 @@ export default function Dashboard() {
     }
 
     try {
+      if (!privateKey || !user?.userId) {
+        throw new Error('Unlock your encryption key before sending a one-time message.');
+      }
+      const senderPublicKey = user.publicKey || getLocalPublicKey(user.userId);
+      if (!senderPublicKey) throw new Error('Your account encryption key is unavailable.');
+      const recipientKeyResponse = await fetch(
+        `${API_BASE}/api/auth/user/${encodeURIComponent(oneTimeMessageModal.userId)}/public-key`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      const recipientKeyData = await recipientKeyResponse.json();
+      if (!recipientKeyResponse.ok || !recipientKeyData.ok || !recipientKeyData.publicKey) {
+        throw new Error(recipientKeyData.message || 'The recipient does not have an encryption key yet.');
+      }
+      const encrypted = await encryptMessagePayload(
+        JSON.stringify({ text: oneTimeMessageContent.trim() }),
+        senderPublicKey,
+        recipientKeyData.publicKey
+      );
+      const encryptedContent = JSON.stringify({
+        e2ee: true,
+        r: encrypted.ciphertextForRecipient,
+        s: encrypted.ciphertextForSender
+      });
       const response = await fetch(`${API_BASE}/api/auth/messages/request`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${localStorage.getItem('token')}`
+          Authorization: `Bearer ${token}`
         },
-        body: JSON.stringify({ recipientUserId: oneTimeMessageModal.userId, content: oneTimeMessageContent })
+        body: JSON.stringify({ recipientUserId: oneTimeMessageModal.userId, content: encryptedContent })
       });
       const data = await response.json();
-      if (data.ok) {
-        showToast('One-time message sent!', 'success');
-        setOneTimeMessageModal(null);
-        setOneTimeMessageContent('');
-        // Open chat with the user
-        setActiveContext({ type: 'dms', id: oneTimeMessageModal.userId });
-        setMainView('chat');
-      } else {
-        showToast(data.message || 'Failed to send message', 'error');
-      }
+      if (!response.ok || !data.ok) throw new Error(data.message || 'Failed to send message.');
+      showToast('Encrypted one-time message sent!', 'success');
+      setOneTimeMessageModal(null);
+      setOneTimeMessageContent('');
+      setActiveContext({ type: 'dms', id: oneTimeMessageModal.userId });
+      setMainView('chat');
     } catch (e) {
-      console.error('Failed to send one-time message:', e);
-      showToast('Failed to send message', 'error');
+      const message = e instanceof Error ? e.message : 'Failed to send encrypted message.';
+      showToast(message, 'error');
     }
   }
 
@@ -2117,7 +2168,9 @@ export default function Dashboard() {
                   <button
                     onClick={async () => {
                       try {
-                        await fetch(`${API_BASE}/api/auth/messages/request/action`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` }, body: JSON.stringify({ requestId: req.id, action: 'reject' }) });
+                        const response = await fetch(`${API_BASE}/api/auth/messages/request/action`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` }, body: JSON.stringify({ requestId: req.id, action: 'reject' }) });
+                        const result = await response.json();
+                        if (!response.ok || !result.ok) throw new Error(result.message || 'Could not decline this request.');
                         setMessageRequests(prev => prev.filter(r => r.id !== req.id))
                         setActiveContext({ type: 'dms' })
                       } catch (e) { console.error(e) }
@@ -2129,7 +2182,9 @@ export default function Dashboard() {
                   <button
                     onClick={async () => {
                       try {
-                        await fetch(`${API_BASE}/api/auth/messages/request/action`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` }, body: JSON.stringify({ requestId: req.id, action: 'accept' }) });
+                        const response = await fetch(`${API_BASE}/api/auth/messages/request/action`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` }, body: JSON.stringify({ requestId: req.id, action: 'accept' }) });
+                        const result = await response.json();
+                        if (!response.ok || !result.ok) throw new Error(result.message || 'Could not accept this request.');
                         setMessageRequests(prev => prev.filter(r => r.id !== req.id))
                         // Add to accepted users list
                         setAcceptedUsers(prev => [...prev, req.senderId]);

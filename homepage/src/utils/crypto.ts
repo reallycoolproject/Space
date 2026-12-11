@@ -26,6 +26,30 @@ export function getSubtleCrypto(): SubtleCrypto {
   throw new Error('Web Cryptography requires a secure HTTPS connection. Please open the HTTPS link on your phone.');
 }
 
+export async function decryptMediaAttachment(
+  url: string,
+  keyBase64: string,
+  ivBase64: string,
+  mediaType: string
+): Promise<Blob> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Encrypted attachment download failed (${response.status}).`);
+  const subtle = getSubtleCrypto();
+  const key = await subtle.importKey(
+    'raw',
+    base64ToArrayBuffer(keyBase64),
+    { name: 'AES-GCM' },
+    false,
+    ['decrypt']
+  );
+  const plaintext = await subtle.decrypt(
+    { name: 'AES-GCM', iv: base64ToArrayBuffer(ivBase64) },
+    key,
+    await response.arrayBuffer()
+  );
+  return new Blob([plaintext], { type: mediaType || 'application/octet-stream' });
+}
+
 // 2. RSA-OAEP Key Pair Generation & PEM Export/Import
 export async function generateE2EEKeyPair(): Promise<{ publicKeyPem: string; privateKey: CryptoKey }> {
   const subtle = getSubtleCrypto();

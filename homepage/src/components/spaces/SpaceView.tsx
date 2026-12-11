@@ -13,6 +13,7 @@ import { useCall } from '../../calls/CallContext'
 import { VoiceRecorderBar } from '../chat/VoiceRecorderBar'
 import { useVoiceRecorder } from '../../calls/useVoiceRecorder'
 import { VoiceMessagePlayer } from '../chat/VoiceMessagePlayer'
+import { EncryptedMedia } from '../chat/EncryptedMedia'
 import {
   ChannelEditModal,
   CategoryEditModal,
@@ -4432,7 +4433,23 @@ function MessageContent({
   spaceId: string
   channelId?: string
 }) {
-  let payload: { text?: string; mediaType?: string; mediaUrl?: string; embeds?: any[]; components?: any[] }
+  let payload: {
+    text?: string
+    mediaType?: string
+    mediaUrl?: string
+    fileName?: string
+    durationMs?: number
+    waveform?: number[]
+    mediaEncryption?: { key?: string; iv?: string }
+    attachments?: Array<{
+      mediaUrl: string
+      mediaType: string
+      fileName?: string
+      mediaEncryption?: { key?: string; iv?: string }
+    }>
+    embeds?: any[]
+    components?: any[]
+  }
   try {
     payload = JSON.parse(content)
   } catch {
@@ -4452,6 +4469,42 @@ function MessageContent({
     );
   }
 
+  type ProtectedMediaItem = {
+    url: string
+    mediaType: string
+    fileName?: string
+    key: string
+    iv: string
+    durationMs?: number
+    waveform?: number[]
+  }
+  const protectedMedia: ProtectedMediaItem[] = payload.mediaUrl && payload.mediaEncryption?.key && payload.mediaEncryption.iv
+    ? [{
+        url: payload.mediaUrl,
+        mediaType: payload.mediaType || 'application/octet-stream',
+        fileName: payload.fileName,
+        key: payload.mediaEncryption.key,
+        iv: payload.mediaEncryption.iv,
+        durationMs: payload.durationMs,
+        waveform: payload.waveform,
+      }]
+    : []
+  const protectedAttachments: ProtectedMediaItem[] = (payload.attachments || []).flatMap(attachment => {
+    const key = attachment.mediaEncryption?.key
+    const iv = attachment.mediaEncryption?.iv
+    return attachment.mediaUrl && key && iv
+      ? [{
+          url: attachment.mediaUrl,
+          mediaType: attachment.mediaType || 'application/octet-stream',
+          fileName: attachment.fileName,
+          key,
+          iv,
+          durationMs: undefined,
+          waveform: undefined,
+        }]
+      : []
+  })
+
   const hasEmbeds = Array.isArray(payload.embeds) && payload.embeds.length > 0
   const hasComponents = Array.isArray(payload.components) && payload.components.length > 0
 
@@ -4460,6 +4513,18 @@ function MessageContent({
       {payload.text && (
         <p className="whitespace-pre-wrap break-words text-sm">{renderMessageText(payload.text, emojis, members, roles, spaceId)}</p>
       )}
+      {[...protectedMedia, ...protectedAttachments].map((media, index) => (
+        <EncryptedMedia
+          key={`${media.url}-${index}`}
+          url={media.url}
+          mediaType={media.mediaType}
+          fileName={media.fileName}
+          keyBase64={media.key}
+          ivBase64={media.iv}
+          durationMs={media.durationMs}
+          waveform={media.waveform}
+        />
+      ))}
       {hasEmbeds && (
         <div className="space-y-2">
           {payload.embeds!.map((embed: any, idx: number) => (

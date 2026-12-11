@@ -20,6 +20,7 @@ import { Report } from '../models/Report';
 import xss from 'xss';
 import { signUserToken, signRefreshToken, verifyRefreshToken, getJwtSecret } from '../utils/auth';
 import { buildNoteExpiry, getVisibleNote, isNoteDuration, isNoteExpired, isUserOnline } from '../utils/notes';
+import { sendMobilePush } from '../utils/mobilePush';
 
 const router = express.Router();
 
@@ -1356,6 +1357,15 @@ router.post('/friends/request', requireAuth, async (req: any, res: any) => {
         note: note || ''
       });
     }
+    if (targetUser.status !== 'dnd') {
+      void sendMobilePush(userId, {
+        kind: 'friend_request',
+        title: 'Friend request',
+        body: `New request from ${currentUser.displayName || currentUser.username}`,
+        callerId: currentUser.userId,
+        notificationId: `friend:${currentUser.userId}:${Date.now()}`,
+      });
+    }
 
     return res.json({
       ok: true,
@@ -1829,11 +1839,12 @@ router.post('/privacy/one-time-messages', requireAuth, async (req: any, res: any
 
 router.get('/privacy/group-adds', requireAuth, async (req: any, res: any) => {
   try {
-    const currentUser = await User.findById(req.user.id).select('allowGroupAdds groupAddExceptions contacts');
+    const currentUser = await User.findById(req.user.id).select('allowGroupAdds groupAddExceptions allowOneTimeMessages contacts');
     if (!currentUser) return res.status(404).json({ ok: false, message: 'User not found' });
     return res.json({
       ok: true,
       allowGroupAdds: currentUser.allowGroupAdds !== false,
+      allowOneTimeMessages: currentUser.allowOneTimeMessages !== false,
       groupAddExceptions: currentUser.groupAddExceptions || [],
       contacts: currentUser.contacts || []
     });
@@ -2098,16 +2109,34 @@ router.post('/friends/reject', requireAuth, async (req: any, res: any) => {
 });
 
 // Send Message Request
+const hasDirectE2eeEnvelope = (content: unknown): boolean => {
+  if (typeof content !== 'string') return false;
+  try {
+    const envelope = JSON.parse(content);
+    return envelope?.e2ee === true &&
+      typeof envelope.r === 'string' &&
+      typeof envelope.s === 'string';
+  } catch {
+    return false;
+  }
+};
+
 router.post('/messages/request', requireAuth, async (req: any, res: any) => {
   try {
     const { recipientUserId, content } = req.body;
     if (!recipientUserId || !content) return res.status(400).json({ ok: false, message: 'Recipient and content required' });
+    if (!hasDirectE2eeEnvelope(content)) {
+      return res.status(400).json({ ok: false, message: 'One-time message requests must be end-to-end encrypted.' });
+    }
 
     const currentUser = await User.findById(req.user.id);
     if (!currentUser) return res.status(404).json({ ok: false, message: 'User not found' });
 
     const recipient = await User.findOne({ userId: recipientUserId });
     if (!recipient) return res.status(404).json({ ok: false, message: 'Recipient not found' });
+    if (!currentUser.publicKey || !recipient.publicKey) {
+      return res.status(409).json({ ok: false, message: 'Both accounts need an E2EE key before sending a one-time message.' });
+    }
 
     // Check if recipient allows one-time messages
     if (recipient.allowOneTimeMessages === false) {
@@ -2251,6 +2280,12 @@ router.post('/messages/request/action', requireAuth, async (req: any, res: any) 
 
     const mRequest = await MessageRequest.findOne({ _id: requestId, recipientUserId: currentUser.userId, status: 'pending' });
     if (!mRequest) return res.status(404).json({ ok: false, message: 'Request not found' });
+    if (action === 'accept' && !hasDirectE2eeEnvelope(mRequest.content)) {
+      return res.status(409).json({
+        ok: false,
+        message: 'This is a legacy request that was stored without end-to-end encryption. It cannot be accepted as a secure message.'
+      });
+    }
 
     const sender = await User.findOne({ userId: mRequest.senderUserId });
     if (!sender) return res.status(404).json({ ok: false, message: 'Sender not found' });
@@ -2559,6 +2594,17 @@ router.post('/keys/backup', requireAuth, async (req: any, res: any) => {
     }
     const currentUser = await User.findById(req.user.id);
     if (!currentUser) return res.status(404).json({ ok: false, message: 'User not found.' });
+    if (
+      publicKey &&
+      currentUser.publicKey &&
+      publicKey !== currentUser.publicKey &&
+      req.body?.forceRotate !== true
+    ) {
+      return res.status(409).json({
+        ok: false,
+        message: 'The backup public key does not match the account key. Use the explicit key-rotation flow to replace it.'
+      });
+    }
     if (publicKey && !currentUser.publicKey) {
       currentUser.publicKey = publicKey;
     } else if (publicKey && req.body?.forceRotate === true) {

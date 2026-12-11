@@ -8,6 +8,7 @@ import { API_BASE } from '../../config';
 import { UserBadgesList } from '../common/ProfileBadge';
 import { useCallOptional } from '../../calls/CallContext';
 import { VoiceMessagePlayer } from './VoiceMessagePlayer';
+import { EncryptedMedia } from './EncryptedMedia';
 import { getTwemojiUrl, UNIFORM_EMOJI_REGEX, isOnlyEmojis } from '../../utils/twemoji';
 import { fetchAssetInfo, getCachedAssetInfo, type SpaceAssetInfo } from '../../utils/emojiCache';
 import { EmojiStickerInfoModal } from './EmojiStickerInfoModal';
@@ -1036,7 +1037,21 @@ export const MessageItem = memo(function MessageItem({ message, isMine, privateK
               })()}
               
               {/* Media Rendering */}
-              {parsed.mediaUrl && parsed.mediaType === 'audio' && (
+              {parsed.mediaUrl && parsed.mediaEncryption && (
+                <EncryptedMedia
+                  url={parsed.mediaUrl}
+                  mediaType={parsed.mediaType || 'application/octet-stream'}
+                  fileName={parsed.fileName}
+                  keyBase64={parsed.mediaEncryption.key}
+                  ivBase64={parsed.mediaEncryption.iv}
+                  durationMs={parsed.durationMs}
+                  waveform={parsed.waveform}
+                  isMine={isMine}
+                />
+              )}
+
+              {parsed.mediaUrl && !parsed.mediaEncryption &&
+                (parsed.mediaType === 'audio' || parsed.mediaType?.startsWith('audio/')) && (
                 <div className="mt-3 w-full max-w-[340px]">
                   <VoiceMessagePlayer
                     src={parsed.mediaUrl}
@@ -1097,7 +1112,16 @@ export const MessageItem = memo(function MessageItem({ message, isMine, privateK
                 <div className="mt-3 flex flex-wrap gap-3">
                   {parsed.attachments.map((att: any, i: number) => (
                     <div key={i} className="max-w-[280px]">
-                      {att.mediaType === 'image' ? (
+                      {att.mediaEncryption ? (
+                        <EncryptedMedia
+                          url={att.mediaUrl}
+                          mediaType={att.mediaType || 'application/octet-stream'}
+                          fileName={att.fileName}
+                          keyBase64={att.mediaEncryption.key}
+                          ivBase64={att.mediaEncryption.iv}
+                          isMine={isMine}
+                        />
+                      ) : att.mediaType === 'image' ? (
                         <div className="rounded-2xl overflow-hidden border-2 border-[var(--app-border)] cursor-pointer hover:opacity-90 transition-opacity shadow-md" onClick={() => onImageClick && onImageClick(att.mediaUrl, message)}>
                           <img src={att.mediaUrl} className="w-full h-auto object-cover" />
                         </div>
