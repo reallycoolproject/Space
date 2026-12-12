@@ -44,7 +44,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,6 +78,8 @@ fun SettingsScreen(
     onSetGroupAddsAllowed: (Boolean) -> Unit,
     onSetGroupAddExceptions: (List<String>) -> Unit,
     onChangePassword: (String, String) -> Unit,
+    onCreateRecoveryKey: () -> Unit,
+    onClearRecoveryKey: () -> Unit,
     notificationPermissionGranted: Boolean,
     onRequestNotificationPermission: () -> Unit,
 ) {
@@ -84,6 +88,7 @@ fun SettingsScreen(
     var changePasswordDialog by remember { mutableStateOf(false) }
     var currentPassword by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
     LaunchedEffect(Unit) { onLoadPrivacySettings() }
     Column(modifier = Modifier.fillMaxSize().background(SpacePalette.background)) {
         Row(
@@ -210,6 +215,32 @@ fun SettingsScreen(
                     "Privacy & Safety" -> {
                         item { SettingInfo("Encryption", "Space messages use the web-compatible encrypted envelope.") }
                         item { SettingInfo("Private key", if (state.cryptoReady) "Stored in Android Keystore" else "No unlocked key") }
+                        item {
+                            Column(
+                                modifier = Modifier.fillMaxWidth()
+                                    .background(SpacePalette.panel, RoundedCornerShape(13.dp))
+                                    .padding(13.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Text("E2EE recovery key", color = SpacePalette.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Lets you reset a forgotten password and keep access to encrypted message history.",
+                                    color = SpacePalette.secondary,
+                                    fontSize = 11.sp,
+                                )
+                                Button(
+                                    onClick = onCreateRecoveryKey,
+                                    enabled = state.cryptoReady && !state.recoveryKeyBusy,
+                                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                                ) {
+                                    if (state.recoveryKeyBusy) {
+                                        CircularProgressIndicator(modifier = Modifier.width(18.dp).height(18.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Text("Generate recovery key")
+                                    }
+                                }
+                            }
+                        }
                         item {
                             RemoteToggleSetting(
                                 title = "Allow one-time message requests",
@@ -338,6 +369,35 @@ fun SettingsScreen(
                     onClick = { changePasswordDialog = false },
                 ) { Text("Cancel") }
             },
+            containerColor = SpacePalette.panel,
+        )
+    }
+    state.recoveryKeyToShow?.let { recoveryKey ->
+        AlertDialog(
+            onDismissRequest = onClearRecoveryKey,
+            title = { Text("Save your recovery key") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "This key is shown once. Store it somewhere safe; anyone with it can reset your password and decrypt your messages.",
+                        color = SpacePalette.warning,
+                        fontSize = 12.sp,
+                    )
+                    Text(
+                        recoveryKey,
+                        color = SpacePalette.text,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(recoveryKey))
+                    onClearRecoveryKey()
+                }) { Text("Copy and close", color = SpacePalette.accentBright) }
+            },
+            dismissButton = { TextButton(onClick = onClearRecoveryKey) { Text("Done") } },
             containerColor = SpacePalette.panel,
         )
     }

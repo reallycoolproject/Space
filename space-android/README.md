@@ -26,6 +26,11 @@ must ask the user to recover/import the original key rather than silently
 generating a replacement. Android/Rust includes a WebCrypto compatibility
 vector for this backup format.
 
+Android can generate the website-compatible one-time recovery key and use it
+to reset a forgotten password while re-encrypting the same private key for the
+new password. Keep the recovery key somewhere safe; it is shown once and is
+required to restore encrypted history after a password reset.
+
 The web client keeps its working key in IndexedDB. Legacy plaintext
 `localStorage`/`sessionStorage` private-key copies are migrated into IndexedDB
 and removed when possible. This local browser copy is not itself password
@@ -42,6 +47,9 @@ Active voice/call sessions use an Android microphone/camera foreground service
 and ongoing notification while connected. Remote incoming-call and message
 alerts use FCM when the Firebase Android config and backend service-account
 secret below are configured.
+Voice and call media uses WebRTC DTLS-SRTP transport encryption, but does not
+currently provide independently verified peer identities or app-level
+end-to-end encryption for calls.
 
 Optional build and server configuration:
 

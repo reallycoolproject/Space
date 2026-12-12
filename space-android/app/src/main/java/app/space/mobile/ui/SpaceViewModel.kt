@@ -51,6 +51,7 @@ import javax.crypto.spec.SecretKeySpec
 import java.security.SecureRandom
 
 private const val MAX_ENCRYPTED_ATTACHMENT_BYTES = 40 * 1024 * 1024
+private const val RECOVERY_KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 class SpaceViewModel(application: Application) : AndroidViewModel(application), SpaceActions {
     private val credentials = AndroidCredentialStore(application)
@@ -64,6 +65,15 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
             themeId = preferences.getString("theme_id", "cyber-goth") ?: "cyber-goth",
             textScale = preferences.getFloat("text_scale", 1f),
         )
+
+private fun generateAccountRecoveryKey(): String {
+        val random = SecureRandom()
+        return (0 until 24)
+            .map { RECOVERY_KEY_ALPHABET[random.nextInt(RECOVERY_KEY_ALPHABET.length)] }
+            .joinToString("")
+            .chunked(4)
+            .joinToString("-")
+}
     )
     val state: StateFlow<SpaceUiState> = _state.asStateFlow()
 
@@ -150,8 +160,68 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
+    override fun recoverPassword(identifier: String, recoveryKey: String, newPassword: String, serverUrl: String) {
+        val cleanIdentifier = identifier.trim()
+        val cleanRecoveryKey = recoveryKey.trim().uppercase(Locale.ROOT)
+        if (cleanIdentifier.isBlank() || cleanRecoveryKey.isBlank() || newPassword.length < 8) {
+            _state.update { it.copy(recoveryError = "Enter your username or email, recovery key, and a password of at least 8 characters.") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(recoveryBusy = true, recoveryError = null, recoveryMessage = null) }
+            try {
+                configureServer(serverUrl)
+                val challenge = api.verifyRecoveryKey(cleanIdentifier, cleanRecoveryKey)
+                val privateKey = crypto.restorePrivateKeyBackup(
+                    EscrowBackup(
+                        publicKeyB64 = challenge.publicKey,
+                        encryptedPrivateKeyB64 = challenge.encryptedPrivateKey,
+                        keySalt = challenge.keySalt,
+                    ),
+                    cleanRecoveryKey,
+                    challenge.publicKey,
+                )
+                if (!crypto.verifyKeyPair(privateKey, challenge.publicKey)) {
+                    throw IllegalStateException("The recovery key did not unlock the account encryption key.")
+                }
+                val backup = crypto.encryptPrivateKeyBackup(privateKey, challenge.publicKey, newPassword)
+                api.resetPassword(
+                    resetToken = challenge.resetToken,
+                    newPassword = newPassword,
+                    encryptedPrivateKey = backup.encryptedPrivateKeyB64,
+                    keySalt = backup.keySalt,
+                )
+                _state.update {
+                    it.copy(
+                        recoveryBusy = false,
+                        recoveryMessage = "Password reset. Sign in with your new password.",
+                        isSignUp = false,
+                    )
+                }
+            } catch (error: Exception) {
+                _state.update {
+                    it.copy(
+                        recoveryBusy = false,
+                        recoveryError = errorMessage(error),
+                    )
+                }
+            }
+        }
+    }
+
+    override fun clearPasswordRecoveryNotice() {
+        _state.update { it.copy(recoveryError = null, recoveryMessage = null) }
+    }
+
     override fun setSignUpMode(enabled: Boolean) {
-        _state.update { it.copy(isSignUp = enabled, authError = null) }
+        _state.update {
+            it.copy(
+                isSignUp = enabled,
+                authError = null,
+                recoveryError = null,
+                recoveryMessage = null,
+            )
+        }
     }
 
     override fun setServerUrl(url: String) {
@@ -595,7 +665,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    override fun createSpaceEvent(name: String, description: String, location: String, startsAt: Long) {
+    override fun createSpaceEvent(name: String, description: String, location: String, startsAt: Long, endsAt: Long?) {
         val spaceId = _state.value.selectedSpaceId ?: return
         viewModelScope.launch {
             try {
@@ -607,6 +677,11 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
                     SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
                         timeZone = TimeZone.getTimeZone("UTC")
                     }.format(Date(startsAt)),
+                    endsAt?.let { end ->
+                        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                            timeZone = TimeZone.getTimeZone("UTC")
+                        }.format(Date(end))
+                    },
                 )
                 val event = created.toJsonObject().toSpaceEvent()
                 _state.update { state ->
@@ -619,7 +694,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    override fun updateSpaceEvent(eventId: String, name: String, description: String, location: String, startsAt: Long) {
+    override fun updateSpaceEvent(eventId: String, name: String, description: String, location: String, startsAt: Long, endsAt: Long?) {
         val spaceId = _state.value.selectedSpaceId ?: return
         viewModelScope.launch {
             try {
@@ -632,6 +707,11 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
                     SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
                         timeZone = TimeZone.getTimeZone("UTC")
                     }.format(Date(startsAt)),
+                    endsAt?.let { end ->
+                        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                            timeZone = TimeZone.getTimeZone("UTC")
+                        }.format(Date(end))
+                    },
                 )
                 loadSpaceEvents(spaceId)
             } catch (error: Exception) {
@@ -1051,7 +1131,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
         viewModelScope.launch {
             try {
                 val code = api.createSpaceInvite(spaceId)
-                _state.update { it.copy(error = "Invite created: $code") }
+                _state.update { it.copy(newlyCreatedInviteCode = code) }
             } catch (error: Exception) {
                 publishError(error)
             }
@@ -1490,6 +1570,36 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
                 publishError(error)
             }
         }
+    }
+
+    override fun createRecoveryKey() {
+        val privateKey = privateKeyB64
+        val publicKey = _state.value.user?.publicKey?.takeIf(String::isNotBlank) ?: publicKeyB64
+        if (privateKey.isNullOrBlank() || publicKey.isNullOrBlank()) {
+            publishError(IllegalStateException("Unlock your encryption key before creating a recovery key."))
+            return
+        }
+        if (_state.value.recoveryKeyBusy) return
+        viewModelScope.launch {
+            _state.update { it.copy(recoveryKeyBusy = true, recoveryKeyToShow = null) }
+            try {
+                val recoveryKey = generateAccountRecoveryKey()
+                val backup = crypto.encryptPrivateKeyBackup(privateKey, publicKey, recoveryKey)
+                api.saveRecoveryKey(
+                    recoveryKey,
+                    backup.encryptedPrivateKeyB64,
+                    backup.keySalt,
+                )
+                _state.update { it.copy(recoveryKeyBusy = false, recoveryKeyToShow = recoveryKey) }
+            } catch (error: Exception) {
+                _state.update { it.copy(recoveryKeyBusy = false) }
+                publishError(error)
+            }
+        }
+    }
+
+    override fun clearRecoveryKey() {
+        _state.update { it.copy(recoveryKeyToShow = null) }
     }
 
     override fun clearTransientAdminSecret() {

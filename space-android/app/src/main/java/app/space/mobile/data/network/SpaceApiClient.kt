@@ -141,6 +141,50 @@ class SpaceApiClient(
         ) { Unit }
     }
 
+    suspend fun saveRecoveryKey(recoveryKey: String, encryptedPrivateKey: String, keySalt: String) {
+        request(
+            "POST",
+            "/api/auth/recovery-key",
+            JSONObject()
+                .put("recoveryKey", recoveryKey)
+                .put("recoveryEncryptedPrivateKey", encryptedPrivateKey)
+                .put("recoveryKeySalt", keySalt),
+        ) { Unit }
+    }
+
+    suspend fun verifyRecoveryKey(identifier: String, recoveryKey: String): RecoveryResetChallenge =
+        request(
+            "POST",
+            "/api/auth/forgot-password/verify-recovery",
+            JSONObject().put("identifier", identifier).put("recoveryKey", recoveryKey),
+            authenticated = false,
+        ) { root ->
+            RecoveryResetChallenge(
+                resetToken = root.getString("resetToken"),
+                encryptedPrivateKey = root.getString("recoveryEncryptedPrivateKey"),
+                keySalt = root.getString("recoveryKeySalt"),
+                publicKey = root.getString("publicKey"),
+            )
+        }
+
+    suspend fun resetPassword(
+        resetToken: String,
+        newPassword: String,
+        encryptedPrivateKey: String,
+        keySalt: String,
+    ) {
+        request(
+            "POST",
+            "/api/auth/forgot-password/reset",
+            JSONObject()
+                .put("resetToken", resetToken)
+                .put("newPassword", newPassword)
+                .put("newEncryptedPrivateKey", encryptedPrivateKey)
+                .put("newKeySalt", keySalt),
+            authenticated = false,
+        ) { Unit }
+    }
+
     suspend fun publicKey(userId: String): String =
         request("GET", "/api/auth/user/${pathSegment(userId)}/public-key") { root ->
             root.getString("publicKey")
@@ -531,6 +575,7 @@ class SpaceApiClient(
         description: String,
         location: String,
         startsAt: String,
+        endsAt: String?,
     ): ApiObject = request(
         "POST",
         "/api/spaces/${pathSegment(spaceId)}/events",
@@ -538,7 +583,8 @@ class SpaceApiClient(
             .put("name", name)
             .put("description", description)
             .put("location", location)
-            .put("scheduledStartAt", startsAt),
+            .put("scheduledStartAt", startsAt)
+            .apply { if (endsAt != null) put("scheduledEndAt", endsAt) },
     ) { root -> ApiObject(root.getJSONObject("event").toString()) }
 
     suspend fun updateSpaceEvent(
@@ -548,6 +594,7 @@ class SpaceApiClient(
         description: String,
         location: String,
         startsAt: String,
+        endsAt: String?,
     ) {
         request(
             "PATCH",
@@ -556,7 +603,8 @@ class SpaceApiClient(
                 .put("name", name)
                 .put("description", description)
                 .put("location", location)
-                .put("scheduledStartAt", startsAt),
+                .put("scheduledStartAt", startsAt)
+                .put("scheduledEndAt", endsAt ?: JSONObject.NULL),
         ) { Unit }
     }
 

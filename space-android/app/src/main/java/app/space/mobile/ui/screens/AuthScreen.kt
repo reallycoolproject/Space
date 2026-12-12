@@ -60,11 +60,21 @@ fun AuthScreen(
     onSubmit: (identifierOrEmail: String, username: String, password: String, serverUrl: String) -> Unit,
     onModeChange: (Boolean) -> Unit,
     onServerUrlChange: (String) -> Unit,
+    recoveryBusy: Boolean,
+    recoveryError: String?,
+    recoveryMessage: String?,
+    onRecoverPassword: (String, String, String, String) -> Unit,
+    onClearRecoveryNotice: () -> Unit,
 ) {
     var identifier by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
+    var showPasswordRecovery by remember { mutableStateOf(false) }
+    var recoveryIdentifier by remember { mutableStateOf("") }
+    var recoveryKey by remember { mutableStateOf("") }
+    var recoveryNewPassword by remember { mutableStateOf("") }
+    var recoveryPasswordVisible by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -115,13 +125,44 @@ fun AuthScreen(
                         .padding(22.dp),
                 ) {
                     Text(
-                        if (isSignUp) "Create account" else "Welcome back",
+                        when {
+                            showPasswordRecovery -> "Reset password"
+                            isSignUp -> "Create account"
+                            else -> "Welcome back"
+                        },
                         color = SpacePalette.text,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(18.dp))
-                    if (isSignUp) {
+                    if (showPasswordRecovery) {
+                        AuthField(
+                            value = recoveryIdentifier,
+                            onValueChange = { recoveryIdentifier = it },
+                            label = "Username or email",
+                            placeholder = "Username or email",
+                            icon = { Icon(Icons.Rounded.AlternateEmail, null) },
+                            keyboardType = KeyboardType.Email,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        AuthField(
+                            value = recoveryKey,
+                            onValueChange = { recoveryKey = it },
+                            label = "Recovery key",
+                            placeholder = "Enter your saved recovery key",
+                            keyboardType = KeyboardType.Text,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        AuthField(
+                            value = recoveryNewPassword,
+                            onValueChange = { recoveryNewPassword = it },
+                            label = "New password",
+                            placeholder = "At least 8 characters",
+                            keyboardType = KeyboardType.Password,
+                            passwordVisible = recoveryPasswordVisible,
+                            togglePasswordVisibility = { recoveryPasswordVisible = !recoveryPasswordVisible },
+                        )
+                    } else if (isSignUp) {
                         AuthField(
                             value = identifier,
                             onValueChange = { identifier = it },
@@ -148,32 +189,47 @@ fun AuthScreen(
                             keyboardType = KeyboardType.Email,
                         )
                     }
-                    Spacer(Modifier.height(12.dp))
-                    AuthField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = "Password",
-                        placeholder = "Password",
-                        icon = { Icon(Icons.Rounded.Lock, null) },
-                        keyboardType = KeyboardType.Password,
-                        passwordVisible = passwordVisible,
-                        togglePasswordVisibility = { passwordVisible = !passwordVisible },
-                    )
+                    if (!showPasswordRecovery) {
+                        Spacer(Modifier.height(12.dp))
+                        AuthField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = "Password",
+                            placeholder = "Password",
+                            icon = { Icon(Icons.Rounded.Lock, null) },
+                            keyboardType = KeyboardType.Password,
+                            passwordVisible = passwordVisible,
+                            togglePasswordVisibility = { passwordVisible = !passwordVisible },
+                        )
+                    }
                     if (isSignUp && password.isNotEmpty() && password.length < 8) {
                         Spacer(Modifier.height(6.dp))
                         Text("Use at least 8 characters.", color = SpacePalette.warning, fontSize = 12.sp)
                     }
-                    error?.let {
+                    (if (showPasswordRecovery) recoveryError else error)?.let {
                         Spacer(Modifier.height(12.dp))
                         Text(it, color = SpacePalette.danger, fontSize = 13.sp)
+                    }
+                    if (showPasswordRecovery && !recoveryMessage.isNullOrBlank()) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(recoveryMessage, color = SpacePalette.success, fontSize = 13.sp)
                     }
                     Spacer(Modifier.height(18.dp))
                     Button(
                         onClick = {
-                            onSubmit(identifier.trim(), username.trim(), password, serverUrl.trim())
+                            if (showPasswordRecovery) {
+                                onRecoverPassword(recoveryIdentifier, recoveryKey, recoveryNewPassword, serverUrl.trim())
+                            } else {
+                                onSubmit(identifier.trim(), username.trim(), password, serverUrl.trim())
+                            }
                         },
-                        enabled = !busy && identifier.isNotBlank() && password.isNotBlank() &&
-                            (!isSignUp || (username.length >= 3 && password.length >= 8)),
+                        enabled = if (showPasswordRecovery) {
+                            !recoveryBusy && recoveryMessage.isNullOrBlank() &&
+                                recoveryIdentifier.isNotBlank() && recoveryKey.isNotBlank() && recoveryNewPassword.length >= 8
+                        } else {
+                            !busy && identifier.isNotBlank() && password.isNotBlank() &&
+                                (!isSignUp || (username.length >= 3 && password.length >= 8))
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp),
@@ -185,24 +241,62 @@ fun AuthScreen(
                             disabledContentColor = SpacePalette.secondary,
                         ),
                     ) {
-                        if (busy) {
+                        if (busy || (showPasswordRecovery && recoveryBusy)) {
                             CircularProgressIndicator(modifier = Modifier.padding(4.dp), color = Color.White)
                         } else {
-                            Text(if (isSignUp) "Create account" else "Sign in", fontWeight = FontWeight.Bold)
+                            Text(
+                                when {
+                                    showPasswordRecovery -> "Reset password"
+                                    isSignUp -> "Create account"
+                                    else -> "Sign in"
+                                },
+                                fontWeight = FontWeight.Bold,
+                            )
                             Spacer(Modifier.width(8.dp))
                             Icon(Icons.Rounded.ArrowForward, null)
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    androidx.compose.material3.TextButton(
-                        onClick = { onModeChange(!isSignUp) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            if (isSignUp) "Already have an account? Sign in" else "New to Space? Create an account",
-                            color = SpacePalette.accentBright,
-                            textAlign = TextAlign.Center,
-                        )
+                    if (showPasswordRecovery) {
+                        androidx.compose.material3.TextButton(
+                            onClick = {
+                                showPasswordRecovery = false
+                                recoveryIdentifier = ""
+                                recoveryKey = ""
+                                recoveryNewPassword = ""
+                                onClearRecoveryNotice()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Back to sign in", color = SpacePalette.accentBright, textAlign = TextAlign.Center)
+                        }
+                    } else {
+                        androidx.compose.material3.TextButton(
+                            onClick = {
+                                showPasswordRecovery = false
+                                onClearRecoveryNotice()
+                                onModeChange(!isSignUp)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                if (isSignUp) "Already have an account? Sign in" else "New to Space? Create an account",
+                                color = SpacePalette.accentBright,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                        if (!isSignUp) {
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    showPasswordRecovery = true
+                                    recoveryIdentifier = identifier
+                                    onClearRecoveryNotice()
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Forgot password?", color = SpacePalette.secondary)
+                            }
+                        }
                     }
                 }
             }

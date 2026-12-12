@@ -67,6 +67,13 @@ data class EncryptedKeyBackup(
     val recoveryKeySalt: String?
 )
 
+data class RecoveryResetChallenge(
+    val resetToken: String,
+    val encryptedPrivateKey: String,
+    val keySalt: String,
+    val publicKey: String,
+)
+
 data class UploadedFile(val url: String)
 
 sealed class SpaceApiException(message: String, cause: Throwable? = null) : Exception(message, cause) {

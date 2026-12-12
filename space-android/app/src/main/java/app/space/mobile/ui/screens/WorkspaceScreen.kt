@@ -143,7 +143,7 @@ fun WorkspaceScreen(
     onMessageMember: (SpaceUser) -> Unit,
     onCreateSpace: (String) -> Unit,
     onJoinSpace: (String) -> Unit,
-    onUpdateSpaceEvent: (String, String, String, String, Long) -> Unit,
+    onUpdateSpaceEvent: (String, String, String, String, Long, Long?) -> Unit,
     onCreateSpaceChannel: (String, String, String) -> Unit,
     onUpdateSpaceChannel: (String, String, String, String, List<String>?, List<ChannelPermissionOverwriteSummary>?) -> Unit,
     onReorderSpaceChannel: (String, Int) -> Unit,
@@ -182,7 +182,7 @@ fun WorkspaceScreen(
     onSetThreadArchived: (String, Boolean) -> Unit,
     onSetThreadLocked: (String, Boolean) -> Unit,
     onDeleteThread: (String) -> Unit,
-    onCreateSpaceEvent: (String, String, String, Long) -> Unit,
+    onCreateSpaceEvent: (String, String, String, Long, Long?) -> Unit,
     onRespondToSpaceEvent: (String, Boolean) -> Unit,
     onDeleteSpaceEvent: (String) -> Unit,
     onKickSpaceMember: (String, String) -> Unit,
@@ -216,6 +216,8 @@ fun WorkspaceScreen(
     onSetGroupAddsAllowed: (Boolean) -> Unit,
     onSetGroupAddExceptions: (List<String>) -> Unit,
     onChangePassword: (String, String) -> Unit,
+    onCreateRecoveryKey: () -> Unit,
+    onClearRecoveryKey: () -> Unit,
     onBlockUser: (String) -> Unit,
     onDismissError: () -> Unit,
 ) {
@@ -275,6 +277,8 @@ fun WorkspaceScreen(
                     onSetGroupAddsAllowed = onSetGroupAddsAllowed,
                     onSetGroupAddExceptions = onSetGroupAddExceptions,
                     onChangePassword = onChangePassword,
+                    onCreateRecoveryKey = onCreateRecoveryKey,
+                    onClearRecoveryKey = onClearRecoveryKey,
                     notificationPermissionGranted = notificationPermissionGranted,
                     onRequestNotificationPermission = onRequestNotificationPermission,
                 )
@@ -1171,15 +1175,21 @@ private fun SpaceManagementSheet(
             )
         }
         state.newlyCreatedInviteCode?.let { code ->
+            val inviteLink = "${state.serverUrl.trimEnd('/')}/?invite=${android.net.Uri.encode(code)}"
             AlertDialog(
                 onDismissRequest = onClearSecret,
-                title = { Text("Channel invite created") },
-                text = { Text(code, color = SpacePalette.text) },
+                title = { Text("Invite link created") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Share this link to invite someone to the Space.", color = SpacePalette.secondary, fontSize = 12.sp)
+                        Text(inviteLink, color = SpacePalette.text, fontSize = 11.sp)
+                    }
+                },
                 confirmButton = {
                     TextButton(onClick = {
-                        clipboard.setText(AnnotatedString(code))
+                        clipboard.setText(AnnotatedString(inviteLink))
                         onClearSecret()
-                    }) { Text("Copy") }
+                    }) { Text("Copy link") }
                 },
                 dismissButton = { TextButton(onClick = onClearSecret) { Text("Done") } },
                 containerColor = SpacePalette.panel,
@@ -1888,8 +1898,8 @@ private fun SpaceEventsSheet(
     canCreateEvents: Boolean,
     canManageEvents: Boolean,
     onDismiss: () -> Unit,
-    onCreate: (String, String, String, Long) -> Unit,
-    onUpdate: (String, String, String, String, Long) -> Unit,
+    onCreate: (String, String, String, Long, Long?) -> Unit,
+    onUpdate: (String, String, String, String, Long, Long?) -> Unit,
     onRespond: (String, Boolean) -> Unit,
     onDelete: (String) -> Unit,
 ) {
@@ -1908,11 +1918,13 @@ private fun SpaceEventsSheet(
             }.timeInMillis
         )
     }
+    var endsAt by remember { mutableStateOf<Long?>(null) }
     var editingEvent by remember { mutableStateOf<SpaceEventSummary?>(null) }
     var editName by remember { mutableStateOf("") }
     var editDescription by remember { mutableStateOf("") }
     var editLocation by remember { mutableStateOf("") }
     var editStartsAt by remember { mutableLongStateOf(0L) }
+    var editEndsAt by remember { mutableStateOf<Long?>(null) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpacePalette.panel) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 20.dp)) {
@@ -1974,6 +1986,7 @@ private fun SpaceEventsSheet(
                                             editDescription = event.description
                                             editLocation = event.location
                                             editStartsAt = event.startsAt
+                                            editEndsAt = event.endsAt
                                         }) {
                                             Text("Edit", color = SpacePalette.accentBright)
                                         }
@@ -2045,15 +2058,18 @@ private fun SpaceEventsSheet(
                         }) { Text(SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(startsAt))) }
                     }
                 }
+                OptionalEventEndPicker(startsAt, endsAt) { endsAt = it }
             },
             confirmButton = {
                 TextButton(
-                    enabled = name.isNotBlank() && startsAt > System.currentTimeMillis(),
+                    enabled = name.isNotBlank() && startsAt > System.currentTimeMillis() &&
+                        (endsAt == null || endsAt!! > startsAt),
                     onClick = {
-                        onCreate(name.trim(), description.trim(), location.trim(), startsAt)
+                        onCreate(name.trim(), description.trim(), location.trim(), startsAt, endsAt)
                         name = ""
                         description = ""
                         location = ""
+                        endsAt = null
                         creating = false
                     },
                 ) { Text("Create") }
@@ -2118,13 +2134,15 @@ private fun SpaceEventsSheet(
                             Text(SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(editStartsAt)))
                         }
                     }
+                    OptionalEventEndPicker(editStartsAt, editEndsAt) { editEndsAt = it }
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = editName.isNotBlank() && editStartsAt > System.currentTimeMillis(),
+                    enabled = editName.isNotBlank() && editStartsAt > System.currentTimeMillis() &&
+                        (editEndsAt == null || editEndsAt!! > editStartsAt),
                     onClick = {
-                        onUpdate(event.id, editName.trim(), editDescription.trim(), editLocation.trim(), editStartsAt)
+                        onUpdate(event.id, editName.trim(), editDescription.trim(), editLocation.trim(), editStartsAt, editEndsAt)
                         editingEvent = null
                     },
                 ) { Text("Save") }
@@ -2313,6 +2331,56 @@ private fun MembersDrawer(
 @Composable
 private fun MemberGroupLabel(label: String) {
     Text(label, color = SpacePalette.secondary, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp))
+}
+
+@Composable
+private fun OptionalEventEndPicker(
+    startsAt: Long,
+    endsAt: Long?,
+    onChange: (Long?) -> Unit,
+) {
+    val context = LocalContext.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = {
+            val initial = endsAt ?: (startsAt + 60 * 60 * 1000L)
+            val calendar = Calendar.getInstance().apply { timeInMillis = initial }
+            android.app.DatePickerDialog(
+                context,
+                { _, year, month, day ->
+                    calendar.set(year, month, day)
+                    onChange(calendar.timeInMillis)
+                },
+                calendar.get(Calendar.YEAR),
+                calendar.get(Calendar.MONTH),
+                calendar.get(Calendar.DAY_OF_MONTH),
+            ).show()
+        }) {
+            Text(
+                endsAt?.let { "Ends ${SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(it))}" }
+                    ?: "Add end time",
+            )
+        }
+        if (endsAt != null) {
+            TextButton(onClick = {
+                val calendar = Calendar.getInstance().apply { timeInMillis = endsAt }
+                android.app.TimePickerDialog(
+                    context,
+                    { _, hour, minute ->
+                        calendar.set(Calendar.HOUR_OF_DAY, hour)
+                        calendar.set(Calendar.MINUTE, minute)
+                        onChange(calendar.timeInMillis)
+                    },
+                    calendar.get(Calendar.HOUR_OF_DAY),
+                    calendar.get(Calendar.MINUTE),
+                    android.text.format.DateFormat.is24HourFormat(context),
+                ).show()
+            }) { Text("Time") }
+            TextButton(onClick = { onChange(null) }) { Text("Clear") }
+        }
+    }
+    if (endsAt != null && endsAt <= startsAt) {
+        Text("End time must be after the start.", color = SpacePalette.danger, fontSize = 11.sp)
+    }
 }
 
 @Composable

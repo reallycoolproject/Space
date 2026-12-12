@@ -116,6 +116,11 @@ fun SpaceApp(state: SpaceUiState, actions: SpaceActions) {
                 },
                 onModeChange = actions::setSignUpMode,
                 onServerUrlChange = actions::setServerUrl,
+                recoveryBusy = state.recoveryBusy,
+                recoveryError = state.recoveryError,
+                recoveryMessage = state.recoveryMessage,
+                onRecoverPassword = actions::recoverPassword,
+                onClearRecoveryNotice = actions::clearPasswordRecoveryNotice,
             )
             state.needsKeyUnlock -> KeyUnlockScreen(state, actions::unlockKeys)
             state.user != null && !state.user.hasCompletedOnboarding -> OnboardingScreen(
@@ -250,6 +255,8 @@ fun SpaceApp(state: SpaceUiState, actions: SpaceActions) {
                 onSetGroupAddsAllowed = actions::setGroupAddsAllowed,
                 onSetGroupAddExceptions = actions::setGroupAddExceptions,
                 onChangePassword = actions::changePassword,
+                onCreateRecoveryKey = actions::createRecoveryKey,
+                onClearRecoveryKey = actions::clearRecoveryKey,
                 onBlockUser = actions::blockUser,
                 onDismissError = actions::dismissError,
             )
