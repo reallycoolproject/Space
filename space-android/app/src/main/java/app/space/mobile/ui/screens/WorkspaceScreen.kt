@@ -78,6 +78,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -106,6 +108,8 @@ import app.space.mobile.ui.SpaceThreadSummary
 import app.space.mobile.ui.SpaceRoleSummary
 import app.space.mobile.ui.SpaceUiState
 import app.space.mobile.ui.SpaceUser
+import app.space.mobile.ui.CustomSpaceEmojiSummary
+import app.space.mobile.ui.SpaceSettingsUpdate
 import app.space.mobile.ui.components.ChannelDrawer
 import app.space.mobile.ui.components.SpaceRail
 import app.space.mobile.ui.theme.SpacePalette
@@ -134,8 +138,11 @@ fun WorkspaceScreen(
     onJoinPublicSpace: (String) -> Unit,
     onLeaveSpace: (String) -> Unit,
     onSearchGifs: (String, (List<GifSummary>, String?) -> Unit) -> Unit,
+    onToggleFavoriteGif: (String) -> Unit,
     onSendFriendRequest: (String) -> Unit,
     onRespondToFriendRequest: (String, Boolean) -> Unit,
+    onRemoveFriend: (String) -> Unit,
+    onSetFriendNickname: (String, String) -> Unit,
     onRespondToMessageRequest: (String, Boolean) -> Unit,
     onSendOneTimeMessage: (String, String) -> Unit,
     onInviteSpace: (String) -> Unit,
@@ -149,8 +156,16 @@ fun WorkspaceScreen(
     onReorderSpaceChannel: (String, Int) -> Unit,
     onReorderSpaceCategory: (String, Int) -> Unit,
     onDeleteSpaceChannel: (String) -> Unit,
+    onUpdateSpaceSettings: (SpaceSettingsUpdate) -> Unit,
+    onDeleteCurrentSpace: () -> Unit,
+    onUploadSpaceAsset: (String, String, String, android.net.Uri) -> Unit,
+    onDeleteSpaceAsset: (String, String) -> Unit,
+    onSetSpaceMemberNickname: (String, String, String) -> Unit,
     onCreateSpaceCategory: (String) -> Unit,
     onDeleteSpaceCategory: (String) -> Unit,
+    onUpdateSpaceCategory: (String, String, List<ChannelPermissionOverwriteSummary>) -> Unit,
+    onSyncSpaceCategoryChannels: (String) -> Unit,
+    onTransferSpaceOwnership: (String) -> Unit,
     onCreateSpaceRole: (String, Int) -> Unit,
     onUpdateSpaceRole: (String, String, Int) -> Unit,
     onDeleteSpaceRole: (String) -> Unit,
@@ -158,6 +173,7 @@ fun WorkspaceScreen(
     onUnbanSpaceMember: (String, String) -> Unit,
     onLoadSpaceAudit: (String) -> Unit,
     onLoadSpaceInvites: (String) -> Unit,
+    onDeleteSpaceInvite: (String) -> Unit,
     onLoadChannelInvites: (String) -> Unit,
     onCreateChannelInvite: (String) -> Unit,
     onDeleteChannelInvite: (String, String) -> Unit,
@@ -166,12 +182,15 @@ fun WorkspaceScreen(
     onCreateSpaceWebhook: (String, String) -> Unit,
     onDeleteSpaceWebhook: (String) -> Unit,
     onClearTransientAdminSecret: () -> Unit,
-    onSend: (String, android.net.Uri?, String?) -> Unit,
+    onSend: (String, List<android.net.Uri>, String?) -> Unit,
     onVoiceSend: (android.net.Uri, Long, List<Int>) -> Unit,
     onReply: (MessageSummary?) -> Unit,
     onReact: (MessageSummary, String) -> Unit,
     onEdit: (MessageSummary, String) -> Unit,
     onDelete: (MessageSummary) -> Unit,
+    onTranslateMessage: (MessageSummary) -> Unit,
+    onClearTranslation: () -> Unit,
+    onForwardMessage: (MessageSummary, String, (Result<Unit>) -> Unit) -> Unit,
     onToggleSavedMessage: (MessageSummary) -> Unit,
     onToggleChannelPin: (MessageSummary) -> Unit,
     onRemoveSavedMessage: (String, String) -> Unit,
@@ -206,7 +225,7 @@ fun WorkspaceScreen(
     notificationPermissionGranted: Boolean,
     onRequestNotificationPermission: () -> Unit,
     onLogout: () -> Unit,
-    onEditProfile: (String, String, Uri?, Uri?) -> Unit,
+    onEditProfile: (String, String, String, String, String, Int, Uri?, Uri?) -> Unit,
     onThemeChange: (String) -> Unit,
     onTextScaleChange: (Float) -> Unit,
     onClearCache: () -> Unit,
@@ -218,13 +237,29 @@ fun WorkspaceScreen(
     onChangePassword: (String, String) -> Unit,
     onCreateRecoveryKey: () -> Unit,
     onClearRecoveryKey: () -> Unit,
+    onUpdatePresenceStatus: (String) -> Unit,
+    onUpdateCustomActivity: (String) -> Unit,
+    onUpdateMyNote: (String, String, String, String, Int?) -> Unit,
+    onDeleteMyNote: () -> Unit,
+    onDeleteAccount: () -> Unit,
     onBlockUser: (String) -> Unit,
     onDismissError: () -> Unit,
+    onLoadSupportTickets: () -> Unit,
+    onCreateSupportTicket: (String, String, String, String, List<Uri>) -> Unit,
+    onReplyToSupportTicket: (String, String, List<Uri>) -> Unit,
+    onReopenSupportTicket: (String) -> Unit,
+    onClearSupportFeedback: () -> Unit,
+    onLoadNoteActivity: () -> Unit,
+    onReactToNote: (String, String, CustomSpaceEmojiSummary?) -> Unit,
+    onReplyToNote: (SpaceUser, String) -> Unit,
+    onClearPendingMessageDraft: () -> Unit,
 ) {
     var channelDrawerOpen by remember { mutableStateOf(false) }
     var membersOpen by remember { mutableStateOf(false) }
     var expandedCall by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showSupportTickets by remember { mutableStateOf(false) }
+    var showNoteActivity by remember { mutableStateOf(false) }
     var showSpaceManagement by remember { mutableStateOf(false) }
     var showSavedMessages by remember { mutableStateOf(false) }
     var addSpaceDialog by remember { mutableStateOf(false) }
@@ -264,6 +299,27 @@ fun WorkspaceScreen(
     ) {
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
+                showNoteActivity -> NoteActivityScreen(
+                    state = state,
+                    serverUrl = state.serverUrl,
+                    onBack = { showNoteActivity = false },
+                    onRefresh = onLoadNoteActivity,
+                    onReact = onReactToNote,
+                    onReply = { user, noteText ->
+                        showNoteActivity = false
+                        onReplyToNote(user, noteText)
+                    },
+                )
+                showSupportTickets -> SupportTicketsScreen(
+                    state = state,
+                    serverUrl = state.serverUrl,
+                    onBack = { showSupportTickets = false },
+                    onRefresh = onLoadSupportTickets,
+                    onCreate = onCreateSupportTicket,
+                    onReply = onReplyToSupportTicket,
+                    onReopen = onReopenSupportTicket,
+                    onClearFeedback = onClearSupportFeedback,
+                )
                 showSettings -> SettingsScreen(
                     state = state,
                     onBack = { showSettings = false },
@@ -279,6 +335,9 @@ fun WorkspaceScreen(
                     onChangePassword = onChangePassword,
                     onCreateRecoveryKey = onCreateRecoveryKey,
                     onClearRecoveryKey = onClearRecoveryKey,
+                    onUpdatePresenceStatus = onUpdatePresenceStatus,
+                    onUpdateCustomActivity = onUpdateCustomActivity,
+                    onDeleteAccount = onDeleteAccount,
                     notificationPermissionGranted = notificationPermissionGranted,
                     onRequestNotificationPermission = onRequestNotificationPermission,
                 )
@@ -334,12 +393,17 @@ fun WorkspaceScreen(
                                     } else if (!room.isNullOrBlank()) onStartCall(room, media)
                                 },
                                 onSend = onSend,
+                                onClearPendingMessageDraft = onClearPendingMessageDraft,
                                 onSearchGifs = onSearchGifs,
+                                onToggleFavoriteGif = onToggleFavoriteGif,
                                 onVoiceSend = onVoiceSend,
                                 onReply = onReply,
                                 onReact = onReact,
                                 onEdit = onEdit,
                                 onDelete = onDelete,
+                                onTranslateMessage = onTranslateMessage,
+                                onClearTranslation = onClearTranslation,
+                                onForwardMessage = onForwardMessage,
                                 onToggleSavedMessage = onToggleSavedMessage,
                                 onToggleChannelPin = onToggleChannelPin,
                                 onRetryDecryption = onRetryDecryption,
@@ -353,6 +417,16 @@ fun WorkspaceScreen(
                             )
                         }
                     }
+                    if (noteDuration == "custom") {
+                        OutlinedTextField(
+                            value = noteCustomMinutes,
+                            onValueChange = { value ->
+                                if (value.length <= 6 && value.all(Char::isDigit)) noteCustomMinutes = value
+                            },
+                            label = { Text("Duration in minutes (1–527040)") },
+                            singleLine = true,
+                        )
+                    }
                 }
                 state.destination == AppDestination.MESSAGES -> {
                     if (state.selectedRoomId.isNullOrBlank()) {
@@ -364,6 +438,8 @@ fun WorkspaceScreen(
                             onSearchUsers = onSearchUsers,
                             onSendFriendRequest = onSendFriendRequest,
                             onRespondToFriendRequest = onRespondToFriendRequest,
+                            onRemoveFriend = onRemoveFriend,
+                            onSetFriendNickname = onSetFriendNickname,
                             onRespondToMessageRequest = onRespondToMessageRequest,
                             onSendOneTimeMessage = onSendOneTimeMessage,
                         )
@@ -375,12 +451,17 @@ fun WorkspaceScreen(
                             onOpenMembers = { membersOpen = true },
                             onStartCall = { media -> onStartCall(state.selectedRoomId.orEmpty(), media) },
                             onSend = onSend,
+                            onClearPendingMessageDraft = onClearPendingMessageDraft,
                             onSearchGifs = onSearchGifs,
+                            onToggleFavoriteGif = onToggleFavoriteGif,
                             onVoiceSend = onVoiceSend,
                             onReply = onReply,
                             onReact = onReact,
                             onEdit = onEdit,
                             onDelete = onDelete,
+                            onTranslateMessage = onTranslateMessage,
+                            onClearTranslation = onClearTranslation,
+                            onForwardMessage = onForwardMessage,
                             onToggleSavedMessage = onToggleSavedMessage,
                             onToggleChannelPin = onToggleChannelPin,
                             onOpenThread = {},
@@ -404,9 +485,16 @@ fun WorkspaceScreen(
                 state.destination == AppDestination.NOTIFICATIONS ->                 NotificationList(state.notifications, onMarkNotificationRead, onOpenNotification)
                 else -> ProfileScreen(
                     user = state.user,
+                    serverUrl = state.serverUrl,
                     onOpenSettings = { showSettings = true },
                     onOpenSavedMessages = { showSavedMessages = true },
+                    onOpenSupport = {
+                        showSupportTickets = true
+                    },
+                    onOpenNoteActivity = { showNoteActivity = true },
                     onEditProfile = onEditProfile,
+                    onUpdateMyNote = onUpdateMyNote,
+                    onDeleteMyNote = onDeleteMyNote,
                     onLogout = onLogout,
                 )
             }
@@ -483,6 +571,7 @@ fun WorkspaceScreen(
                         onTimeoutMember = onTimeoutSpaceMember,
                         roles = state.spaceRoles,
                         onSetMemberRoles = onSetSpaceMemberRoles,
+                        onSetNickname = onSetSpaceMemberNickname,
                     )
                 }
             }
@@ -509,8 +598,15 @@ fun WorkspaceScreen(
                     onReorderChannel = onReorderSpaceChannel,
                     onReorderCategory = onReorderSpaceCategory,
                     onDeleteChannel = onDeleteSpaceChannel,
+                    onUpdateSpaceSettings = onUpdateSpaceSettings,
+                    onDeleteSpace = onDeleteCurrentSpace,
+                    onUploadAsset = onUploadSpaceAsset,
+                    onDeleteAsset = onDeleteSpaceAsset,
                     onCreateCategory = onCreateSpaceCategory,
                     onDeleteCategory = onDeleteSpaceCategory,
+                    onUpdateCategory = onUpdateSpaceCategory,
+                    onSyncCategoryChannels = onSyncSpaceCategoryChannels,
+                    onTransferOwnership = onTransferSpaceOwnership,
                     onCreateRole = onCreateSpaceRole,
                     onUpdateRole = onUpdateSpaceRole,
                     onDeleteRole = onDeleteSpaceRole,
@@ -519,6 +615,7 @@ fun WorkspaceScreen(
                     onLeaveSpace = onLeaveSpace,
                     onLoadAudit = onLoadSpaceAudit,
                     onLoadInvites = onLoadSpaceInvites,
+                    onDeleteSpaceInvite = onDeleteSpaceInvite,
                     onLoadChannelInvites = onLoadChannelInvites,
                     onCreateInvite = onCreateChannelInvite,
                     onDeleteInvite = onDeleteChannelInvite,
@@ -615,6 +712,116 @@ fun WorkspaceScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+private fun AdminSettingToggle(
+    title: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().background(SpacePalette.surface, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, color = if (enabled) SpacePalette.text else SpacePalette.secondary, fontSize = 11.sp, modifier = Modifier.weight(1f))
+        Checkbox(checked = checked, onCheckedChange = onToggle, enabled = enabled)
+    }
+}
+
+@Composable
+private fun AdminChoiceRow(
+    title: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(title, color = SpacePalette.secondary, fontSize = 11.sp)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            items(options) { (value, label) ->
+                Text(
+                    label,
+                    color = if (selected == value) SpacePalette.text else SpacePalette.secondary,
+                    fontSize = 10.sp,
+                    modifier = Modifier.background(
+                        if (selected == value) SpacePalette.accent.copy(alpha = 0.3f) else SpacePalette.surface,
+                        RoundedCornerShape(8.dp),
+                    ).clickable { onSelect(value) }.padding(horizontal = 8.dp, vertical = 7.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminChannelChoice(
+    title: String,
+    channels: List<ChannelSummary>,
+    selected: String,
+    onSelect: (String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(title, color = SpacePalette.secondary, fontSize = 11.sp)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            item {
+                Text(
+                    "None",
+                    color = if (selected.isBlank()) SpacePalette.text else SpacePalette.secondary,
+                    fontSize = 10.sp,
+                    modifier = Modifier.background(SpacePalette.surface, RoundedCornerShape(8.dp))
+                        .clickable { onSelect("") }.padding(horizontal = 8.dp, vertical = 7.dp),
+                )
+            }
+            items(channels, key = ChannelSummary::id) { channel ->
+                Text(
+                    "#${channel.name}",
+                    color = if (selected == channel.id) SpacePalette.text else SpacePalette.secondary,
+                    fontSize = 10.sp,
+                    modifier = Modifier.background(
+                        if (selected == channel.id) SpacePalette.accent.copy(alpha = 0.3f) else SpacePalette.surface,
+                        RoundedCornerShape(8.dp),
+                    ).clickable { onSelect(channel.id) }.padding(horizontal = 8.dp, vertical = 7.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminRoleChoice(
+    title: String,
+    roles: List<SpaceRoleSummary>,
+    selected: String,
+    onSelect: (String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(title, color = SpacePalette.secondary, fontSize = 11.sp)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            item {
+                Text(
+                    "None",
+                    color = if (selected.isBlank()) SpacePalette.text else SpacePalette.secondary,
+                    fontSize = 10.sp,
+                    modifier = Modifier.background(SpacePalette.surface, RoundedCornerShape(8.dp))
+                        .clickable { onSelect("") }.padding(horizontal = 8.dp, vertical = 7.dp),
+                )
+            }
+            items(roles, key = SpaceRoleSummary::id) { role ->
+                Text(
+                    role.name,
+                    color = if (selected == role.id) SpacePalette.text else SpacePalette.secondary,
+                    fontSize = 10.sp,
+                    modifier = Modifier.background(
+                        if (selected == role.id) SpacePalette.accent.copy(alpha = 0.3f) else SpacePalette.surface,
+                        RoundedCornerShape(8.dp),
+                    ).clickable { onSelect(role.id) }.padding(horizontal = 8.dp, vertical = 7.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 private fun SpaceManagementSheet(
     state: SpaceUiState,
     onDismiss: () -> Unit,
@@ -623,8 +830,15 @@ private fun SpaceManagementSheet(
     onReorderChannel: (String, Int) -> Unit,
     onReorderCategory: (String, Int) -> Unit,
     onDeleteChannel: (String) -> Unit,
+    onUpdateSpaceSettings: (SpaceSettingsUpdate) -> Unit,
+    onDeleteSpace: () -> Unit,
+    onUploadAsset: (String, String, String, android.net.Uri) -> Unit,
+    onDeleteAsset: (String, String) -> Unit,
     onCreateCategory: (String) -> Unit,
     onDeleteCategory: (String) -> Unit,
+    onUpdateCategory: (String, String, List<ChannelPermissionOverwriteSummary>) -> Unit,
+    onSyncCategoryChannels: (String) -> Unit,
+    onTransferOwnership: (String) -> Unit,
     onCreateRole: (String, Int) -> Unit,
     onUpdateRole: (String, String, Int) -> Unit,
     onDeleteRole: (String) -> Unit,
@@ -633,6 +847,7 @@ private fun SpaceManagementSheet(
     onLeaveSpace: (String) -> Unit,
     onLoadAudit: (String) -> Unit,
     onLoadInvites: (String) -> Unit,
+    onDeleteSpaceInvite: (String) -> Unit,
     onLoadChannelInvites: (String) -> Unit,
     onCreateInvite: (String) -> Unit,
     onDeleteInvite: (String, String) -> Unit,
@@ -649,6 +864,8 @@ private fun SpaceManagementSheet(
     val canCreateInvite = (state.spacePermissions and (1 shl 14)) != 0
     val canManageSpace = (state.spacePermissions and (1 shl 18)) != 0
     val canManageWebhooks = (state.spacePermissions and (1 shl 26)) != 0
+    val canManageAssets = (state.spacePermissions and (1 shl 17)) != 0
+    val isSpaceOwner = state.spaces.firstOrNull { it.id == spaceId }?.ownerId == state.user?.id
     val permissionOptions = listOf(
         "View channels" to (1 shl 0),
         "Send messages" to (1 shl 1),
@@ -689,6 +906,7 @@ private fun SpaceManagementSheet(
     var pendingDelete by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var confirmLeave by remember { mutableStateOf(false) }
     var editingChannel by remember { mutableStateOf<ChannelSummary?>(null) }
+    var editingCategory by remember { mutableStateOf<SpaceCategorySummary?>(null) }
     var editingRole by remember { mutableStateOf<SpaceRoleSummary?>(null) }
     var editRoleName by remember { mutableStateOf("") }
     var editRolePermissions by remember { mutableIntStateOf(0) }
@@ -696,8 +914,30 @@ private fun SpaceManagementSheet(
     var editChannelTopic by remember { mutableStateOf("") }
     var editChannelCategory by remember { mutableStateOf("") }
     var editChannelTags by remember { mutableStateOf("") }
+    var editCategoryName by remember { mutableStateOf("") }
     var selectedAdminChannelId by remember { mutableStateOf<String?>(null) }
     var webhookName by remember { mutableStateOf("") }
+    var transferTargetUserId by remember { mutableStateOf("") }
+    var confirmOwnershipTransfer by remember { mutableStateOf(false) }
+    var confirmDeleteSpace by remember { mutableStateOf(false) }
+    var assetKind by remember(spaceId) { mutableStateOf("emojis") }
+    var assetName by remember(spaceId) { mutableStateOf("") }
+    var assetAssociatedEmoji by remember(spaceId) { mutableStateOf("") }
+    var spaceImageKind by remember(spaceId) { mutableStateOf("icon") }
+    val assetPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && assetName.isNotBlank()) {
+            onUploadAsset(assetKind, assetName.trim(), assetAssociatedEmoji.trim(), uri)
+            assetName = ""
+            assetAssociatedEmoji = ""
+        }
+    }
+    val spaceImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) onUploadAsset(spaceImageKind, "", "", uri)
+    }
+    val settings = state.spaceSettings
+    var editSpaceName by remember(spaceId, settings?.name) { mutableStateOf(settings?.name.orEmpty()) }
+    var editSpaceDescription by remember(spaceId, settings?.description) { mutableStateOf(settings?.description.orEmpty()) }
+    var editWelcomeTemplate by remember(spaceId, settings?.welcomeMessageTemplate) { mutableStateOf(settings?.welcomeMessageTemplate.orEmpty()) }
     val clipboard = LocalClipboardManager.current
 
     LaunchedEffect(spaceId, canManageSpace) {
@@ -720,8 +960,157 @@ private fun SpaceManagementSheet(
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
             )
-            if (!canManageChannels && !canManageRoles && !canManageBans) {
+            if (!canManageChannels && !canManageRoles && !canManageBans && !canManageSpace && !canManageWebhooks && !canManageAssets && !canCreateInvite) {
                 Text("You don't have permission to manage this Space.", color = SpacePalette.secondary, fontSize = 13.sp)
+            }
+            if (canManageSpace && settings != null) {
+                Text("Overview & settings", color = SpacePalette.text, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (settings.iconUrl.isNotBlank()) {
+                        AsyncImage(
+                            if (settings.iconUrl.startsWith("http")) settings.iconUrl else "${state.serverUrl.trimEnd('/')}/${settings.iconUrl.trimStart('/')}",
+                            "Space icon",
+                            modifier = Modifier.size(44.dp),
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("Space icon and banner", color = SpacePalette.text, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = {
+                                spaceImageKind = "icon"
+                                spaceImagePicker.launch("image/*")
+                            }) { Text("Upload icon") }
+                            TextButton(onClick = {
+                                spaceImageKind = "banner"
+                                spaceImagePicker.launch("image/*")
+                            }) { Text("Upload banner") }
+                        }
+                    }
+                }
+                if (settings.bannerUrl.isNotBlank()) {
+                    AsyncImage(
+                        if (settings.bannerUrl.startsWith("http")) settings.bannerUrl else "${state.serverUrl.trimEnd('/')}/${settings.bannerUrl.trimStart('/')}",
+                        "Space banner",
+                        modifier = Modifier.fillMaxWidth().height(80.dp),
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    )
+                }
+                OutlinedTextField(
+                    value = editSpaceName,
+                    onValueChange = { editSpaceName = it.take(100) },
+                    label = { Text("Space name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = editSpaceDescription,
+                    onValueChange = { editSpaceDescription = it.take(1000) },
+                    label = { Text("Description") },
+                    minLines = 2,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = {
+                        onUpdateSpaceSettings(SpaceSettingsUpdate(name = editSpaceName.trim(), description = editSpaceDescription))
+                    },
+                    enabled = editSpaceName.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                ) { Text("Save Space details") }
+                AdminSettingToggle(
+                    title = "List Space publicly",
+                    checked = settings.isPublic,
+                    enabled = isSpaceOwner,
+                    onToggle = { onUpdateSpaceSettings(SpaceSettingsUpdate(isPublic = it)) },
+                )
+                AdminChoiceRow(
+                    title = "Verification level",
+                    options = listOf("none" to "None", "low" to "Low", "medium" to "Medium", "high" to "High"),
+                    selected = settings.verificationLevel,
+                    onSelect = { onUpdateSpaceSettings(SpaceSettingsUpdate(verificationLevel = it)) },
+                )
+                AdminChoiceRow(
+                    title = "Default notifications",
+                    options = listOf("all" to "All messages", "mentions" to "Mentions only"),
+                    selected = settings.defaultNotifications,
+                    onSelect = { onUpdateSpaceSettings(SpaceSettingsUpdate(defaultNotifications = it)) },
+                )
+                Text(
+                    "Content filtering is unavailable for end-to-end encrypted messages; their contents cannot be scanned by the server.",
+                    color = SpacePalette.secondary,
+                    fontSize = 11.sp,
+                )
+                AdminSettingToggle(
+                    title = "Enable public widget",
+                    checked = settings.widgetEnabled,
+                    enabled = isSpaceOwner && settings.isPublic,
+                    onToggle = { onUpdateSpaceSettings(SpaceSettingsUpdate(widgetEnabled = it)) },
+                )
+                AdminChannelChoice(
+                    title = "Widget channel",
+                    channels = state.channels.filterNot { it.kind.equals("voice", true) },
+                    selected = settings.widgetChannelId,
+                    onSelect = { onUpdateSpaceSettings(SpaceSettingsUpdate(widgetChannelId = it)) },
+                )
+                AdminSettingToggle(
+                    title = "Share encrypted history with new members",
+                    checked = settings.shareHistoryWithNewMembers,
+                    enabled = isSpaceOwner,
+                    onToggle = { onUpdateSpaceSettings(SpaceSettingsUpdate(shareHistoryWithNewMembers = it)) },
+                )
+                Text(
+                    "History sharing is enabled per Space. Only messages that can be securely re-wrapped for the new member will become readable.",
+                    color = SpacePalette.secondary,
+                    fontSize = 10.sp,
+                )
+                AdminChannelChoice(
+                    title = "Welcome channel",
+                    channels = state.channels.filterNot { it.kind.equals("voice", true) },
+                    selected = settings.welcomeChannelId,
+                    onSelect = { onUpdateSpaceSettings(SpaceSettingsUpdate(welcomeChannelId = it)) },
+                )
+                AdminChannelChoice(
+                    title = "Rules channel",
+                    channels = state.channels.filterNot { it.kind.equals("voice", true) },
+                    selected = settings.rulesChannelId,
+                    onSelect = { onUpdateSpaceSettings(SpaceSettingsUpdate(rulesChannelId = it)) },
+                )
+                AdminChannelChoice(
+                    title = "System channel",
+                    channels = state.channels.filterNot { it.kind.equals("voice", true) },
+                    selected = settings.systemChannelId,
+                    onSelect = { onUpdateSpaceSettings(SpaceSettingsUpdate(systemChannelId = it)) },
+                )
+                AdminRoleChoice(
+                    title = "Automatic member role",
+                    roles = state.spaceRoles.filterNot { it.id == "everyone" },
+                    selected = settings.autoRoleId,
+                    onSelect = { onUpdateSpaceSettings(SpaceSettingsUpdate(autoRoleId = it)) },
+                )
+                OutlinedTextField(
+                    value = editWelcomeTemplate,
+                    onValueChange = { editWelcomeTemplate = it.take(500) },
+                    label = { Text("Welcome message template") },
+                    supportingText = { Text("Use {user} and {space} placeholders.") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = { onUpdateSpaceSettings(SpaceSettingsUpdate(welcomeMessageTemplate = editWelcomeTemplate)) },
+                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                ) { Text("Save welcome message") }
+                if (isSpaceOwner) {
+                    Button(
+                        onClick = { confirmDeleteSpace = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.crimson),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Delete Space permanently") }
+                }
             }
             if (canManageChannels) {
                 Text("Channels", color = SpacePalette.text, fontWeight = FontWeight.SemiBold)
@@ -826,6 +1215,17 @@ private fun SpaceManagementSheet(
                         TextButton(onClick = { onReorderCategory(category.id, -1) }) { Text("↑", color = SpacePalette.secondary) }
                         TextButton(onClick = { onReorderCategory(category.id, 1) }) { Text("↓", color = SpacePalette.secondary) }
                         Text(category.name, color = SpacePalette.text, modifier = Modifier.weight(1f), fontSize = 12.sp)
+                        TextButton(onClick = {
+                            editingCategory = category
+                            editCategoryName = category.name
+                            selectedOverwriteRoleId = "everyone"
+                            overwriteDrafts = category.permissionOverwrites.associateBy { it.roleId }
+                        }) {
+                            Text("Permissions", color = SpacePalette.accentBright, fontSize = 10.sp)
+                        }
+                        TextButton(onClick = { onSyncCategoryChannels(category.id) }) {
+                            Text("Sync", color = SpacePalette.secondary, fontSize = 10.sp)
+                        }
                         TextButton(onClick = { pendingDelete = Triple("category", category.id, category.name) }) {
                             Text("Delete", color = SpacePalette.danger, fontSize = 11.sp)
                         }
@@ -872,6 +1272,61 @@ private fun SpaceManagementSheet(
                             Text("Edit", color = SpacePalette.accentBright, fontSize = 11.sp)
                         }
                         TextButton(onClick = { pendingDelete = Triple("role", role.id, role.name) }) {
+                            Text("Delete", color = SpacePalette.danger, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+            if (canManageAssets) {
+                Text("Custom emoji and stickers", color = SpacePalette.text, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Emoji must be square PNG, WebP, or GIF images up to 256 KB. Stickers must be exactly 320 x 320 pixels and up to 512 KB.",
+                    color = SpacePalette.secondary,
+                    fontSize = 10.sp,
+                )
+                AdminChoiceRow(
+                    title = "Asset type",
+                    options = listOf("emojis" to "Emoji", "stickers" to "Sticker"),
+                    selected = assetKind,
+                    onSelect = { assetKind = it },
+                )
+                OutlinedTextField(
+                    value = assetName,
+                    onValueChange = { assetName = it.take(32) },
+                    label = { Text("Asset name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (assetKind == "stickers") {
+                    OutlinedTextField(
+                        value = assetAssociatedEmoji,
+                        onValueChange = { assetAssociatedEmoji = it.take(16) },
+                        label = { Text("Associated emoji") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Button(
+                    onClick = { assetPicker.launch("image/*") },
+                    enabled = assetName.isNotBlank() && (assetKind != "stickers" || assetAssociatedEmoji.isNotBlank()),
+                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Choose image and upload") }
+                if (state.spaceAssets.isEmpty()) {
+                    Text("No custom emoji or stickers.", color = SpacePalette.secondary, fontSize = 11.sp)
+                }
+                state.spaceAssets.forEach { asset ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AsyncImage(
+                            model = if (asset.url.startsWith("http")) asset.url else "${state.serverUrl.trimEnd('/')}/${asset.url.trimStart('/')}",
+                            contentDescription = asset.name,
+                            modifier = Modifier.size(30.dp),
+                        )
+                        Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                            Text(asset.name, color = SpacePalette.text, fontSize = 12.sp)
+                            Text(asset.kind.removeSuffix("s"), color = SpacePalette.secondary, fontSize = 10.sp)
+                        }
+                        TextButton(onClick = { onDeleteAsset(asset.kind, asset.id) }) {
                             Text("Delete", color = SpacePalette.danger, fontSize = 11.sp)
                         }
                     }
@@ -925,8 +1380,12 @@ private fun SpaceManagementSheet(
                         TextButton(onClick = {
                             clipboard.setText(AnnotatedString(invite.code))
                         }) { Text("Copy", color = SpacePalette.accentBright, fontSize = 10.sp) }
-                        if (invite.channelId != null) {
+                        if (invite.channelId != null && canCreateInvite) {
                             TextButton(onClick = { onDeleteInvite(invite.channelId, invite.code) }) {
+                                Text("Revoke", color = SpacePalette.danger, fontSize = 10.sp)
+                            }
+                        } else if (invite.channelId == null && canManageSpace) {
+                            TextButton(onClick = { onDeleteSpaceInvite(invite.code) }) {
                                 Text("Revoke", color = SpacePalette.danger, fontSize = 10.sp)
                             }
                         }
@@ -988,6 +1447,31 @@ private fun SpaceManagementSheet(
                         if (entry.targetId.isNotBlank()) Text("Target ${entry.targetId}", color = SpacePalette.secondary, fontSize = 10.sp)
                         Text(SimpleDateFormat("MMM d, yyyy h:mm a", Locale.getDefault()).format(Date(entry.createdAt)), color = SpacePalette.secondary, fontSize = 9.sp)
                     }
+                }
+            }
+            if (state.spaces.firstOrNull { it.id == spaceId }?.ownerId == state.user?.id) {
+                Text("Ownership", color = SpacePalette.text, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Transfer permanent control of this Space to another current member.",
+                    color = SpacePalette.secondary,
+                    fontSize = 11.sp,
+                )
+                state.members.filterNot { it.id == state.user?.id }.forEach { member ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            member.displayName ?: member.username,
+                            color = SpacePalette.text,
+                            modifier = Modifier.weight(1f),
+                            fontSize = 12.sp,
+                        )
+                        TextButton(onClick = {
+                            transferTargetUserId = member.id
+                            confirmOwnershipTransfer = true
+                        }) { Text("Transfer", color = SpacePalette.danger, fontSize = 10.sp) }
+                    }
+                }
+                if (state.members.size <= 1) {
+                    Text("Add another member before transferring ownership.", color = SpacePalette.secondary, fontSize = 11.sp)
                 }
             }
             TextButton(
@@ -1126,6 +1610,140 @@ private fun SpaceManagementSheet(
                     ) { Text("Save") }
                 },
                 dismissButton = { TextButton(onClick = { editingChannel = null }) { Text("Cancel") } },
+                containerColor = SpacePalette.panel,
+            )
+        }
+        editingCategory?.let { category ->
+            AlertDialog(
+                onDismissRequest = { editingCategory = null },
+                title = { Text("Edit ${category.name} permissions") },
+                text = {
+                    Column(
+                        Modifier.height(420.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = editCategoryName,
+                            onValueChange = { if (it.length <= 100) editCategoryName = it },
+                            label = { Text("Category name") },
+                            singleLine = true,
+                        )
+                        Text("Category permission overwrites", color = SpacePalette.text, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Saving changes overwrites only this category. Use Sync to apply them to its channels.",
+                            color = SpacePalette.secondary,
+                            fontSize = 10.sp,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            items(listOf(SpaceRoleSummary("everyone", "@everyone", 0, 0)) + state.spaceRoles.filterNot { it.id == "everyone" }) { role ->
+                                Text(
+                                    role.name,
+                                    color = if (selectedOverwriteRoleId == role.id) SpacePalette.accentBright else SpacePalette.secondary,
+                                    modifier = Modifier
+                                        .background(SpacePalette.surface, RoundedCornerShape(8.dp))
+                                        .clickable { selectedOverwriteRoleId = role.id }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    fontSize = 10.sp,
+                                )
+                            }
+                        }
+                        val currentOverwrite = overwriteDrafts[selectedOverwriteRoleId]
+                            ?: ChannelPermissionOverwriteSummary(selectedOverwriteRoleId, 0, 0)
+                        permissionOptions.forEach { (label, bit) ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(label, color = SpacePalette.text, modifier = Modifier.weight(1f), fontSize = 11.sp)
+                                Text("Allow", color = SpacePalette.secondary, fontSize = 10.sp)
+                                Checkbox(
+                                    checked = (currentOverwrite.allow and bit) != 0,
+                                    onCheckedChange = { enabled ->
+                                        val updated = currentOverwrite.copy(
+                                            allow = if (enabled) currentOverwrite.allow or bit else currentOverwrite.allow and bit.inv(),
+                                            deny = if (enabled) currentOverwrite.deny and bit.inv() else currentOverwrite.deny,
+                                        )
+                                        overwriteDrafts = overwriteDrafts + (selectedOverwriteRoleId to updated)
+                                    },
+                                )
+                                Text("Deny", color = SpacePalette.secondary, fontSize = 10.sp)
+                                Checkbox(
+                                    checked = (currentOverwrite.deny and bit) != 0,
+                                    onCheckedChange = { enabled ->
+                                        val updated = currentOverwrite.copy(
+                                            deny = if (enabled) currentOverwrite.deny or bit else currentOverwrite.deny and bit.inv(),
+                                            allow = if (enabled) currentOverwrite.allow and bit.inv() else currentOverwrite.allow,
+                                        )
+                                        overwriteDrafts = overwriteDrafts + (selectedOverwriteRoleId to updated)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = editCategoryName.isNotBlank(),
+                        onClick = {
+                            onUpdateCategory(
+                                category.id,
+                                editCategoryName.trim(),
+                                overwriteDrafts.values.filter { it.allow != 0 || it.deny != 0 },
+                            )
+                            editingCategory = null
+                        },
+                    ) { Text("Save") }
+                },
+                dismissButton = { TextButton(onClick = { editingCategory = null }) { Text("Cancel") } },
+                containerColor = SpacePalette.panel,
+            )
+        }
+        if (confirmOwnershipTransfer) {
+            val target = state.members.firstOrNull { it.id == transferTargetUserId }
+            AlertDialog(
+                onDismissRequest = { confirmOwnershipTransfer = false },
+                title = { Text("Transfer Space ownership?") },
+                text = {
+                    Text(
+                        "This gives ${target?.displayName ?: target?.username ?: "the selected member"} permanent ownership. You will no longer be the owner.",
+                        color = SpacePalette.warning,
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            onTransferOwnership(transferTargetUserId)
+                            confirmOwnershipTransfer = false
+                            transferTargetUserId = ""
+                        },
+                        enabled = target != null,
+                    ) { Text("Transfer ownership", color = SpacePalette.danger) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmOwnershipTransfer = false; transferTargetUserId = "" }) {
+                        Text("Cancel")
+                    }
+                },
+                containerColor = SpacePalette.panel,
+            )
+        }
+        if (confirmDeleteSpace) {
+            AlertDialog(
+                onDismissRequest = { confirmDeleteSpace = false },
+                title = { Text("Delete this Space permanently?") },
+                text = {
+                    Text(
+                        "This removes the Space, its channels, messages, threads, and events for all members. This cannot be undone.",
+                        color = SpacePalette.warning,
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            onDeleteSpace()
+                            confirmDeleteSpace = false
+                            onDismiss()
+                        },
+                    ) { Text("Delete Space", color = SpacePalette.danger) }
+                },
+                dismissButton = { TextButton(onClick = { confirmDeleteSpace = false }) { Text("Cancel") } },
                 containerColor = SpacePalette.panel,
             )
         }
@@ -1436,6 +2054,8 @@ private fun ConversationList(
     onSearchUsers: (String) -> Unit,
     onSendFriendRequest: (String) -> Unit,
     onRespondToFriendRequest: (String, Boolean) -> Unit,
+    onRemoveFriend: (String) -> Unit,
+    onSetFriendNickname: (String, String) -> Unit,
     onRespondToMessageRequest: (String, Boolean) -> Unit,
     onSendOneTimeMessage: (String, String) -> Unit,
     modifier: Modifier = Modifier,
@@ -1448,6 +2068,9 @@ private fun ConversationList(
     var showCreateGroup by remember { mutableStateOf(false) }
     var groupName by remember { mutableStateOf("") }
     var selectedGroupMembers by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var friendToManage by remember { mutableStateOf<SpaceUser?>(null) }
+    var friendToRemove by remember { mutableStateOf<SpaceUser?>(null) }
+    var nicknameDraft by remember { mutableStateOf("") }
     Column(modifier = modifier.fillMaxSize().background(SpacePalette.background)) {
         Row(Modifier.fillMaxWidth().height(56.dp).background(SpacePalette.panel).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (showRequests) "Requests" else if (showFriends) "Friends" else "Messages", color = SpacePalette.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1)
@@ -1527,14 +2150,28 @@ private fun ConversationList(
                                 }
                             },
                             secondaryAction = if (isFriend || sent) null else "Message",
-                            onSecondaryAction = if (isFriend || sent) null else ({ oneTimeRecipient = user; oneTimeDraft = "" }),
+                            onSecondaryAction = if (isFriend || sent) null else ({
+                                oneTimeRecipient = user
+                                oneTimeDraft = ""
+                                showFriends = false
+                                showRequests = false
+                            }),
                             enabled = isFriend || !sent,
                         )
                     }
                 }
                 item { MemberGroupLabel("YOUR FRIENDS · ${state.friends.size}") }
                 items(state.friends, key = { "friend-${it.id}" }) { user ->
-                    FriendRow(user = user, action = "Message", onAction = { onMessageUser(user) })
+                    FriendRow(
+                        user = user,
+                        action = "Message",
+                        onAction = { onMessageUser(user) },
+                        secondaryAction = "Manage",
+                        onSecondaryAction = {
+                            friendToManage = user
+                            nicknameDraft = user.nickname.orEmpty()
+                        },
+                    )
                 }
                 if (state.friends.isEmpty() && state.pendingFriendRequests.isEmpty() && state.friendSearchResults.isEmpty()) {
                     item {
@@ -1548,7 +2185,7 @@ private fun ConversationList(
                 groupName = ""
                 selectedGroupMembers = emptySet()
             }, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-            if (state.conversations.isEmpty()) {
+            if (state.conversations.isEmpty() && !showCreateGroup && oneTimeRecipient == null) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Text("Your conversations will appear here.", color = SpacePalette.secondary, fontSize = 13.sp)
                 }
@@ -1670,6 +2307,51 @@ private fun ConversationList(
                 }
             }
         }
+        friendToManage?.let { friend ->
+            AlertDialog(
+                onDismissRequest = { friendToManage = null },
+                title = { Text("Manage ${friend.displayName ?: friend.username}") },
+                text = {
+                    OutlinedTextField(
+                        value = nicknameDraft,
+                        onValueChange = { if (it.length <= 64) nicknameDraft = it },
+                        label = { Text("Friend nickname") },
+                        singleLine = true,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        onSetFriendNickname(friend.id, nicknameDraft)
+                        friendToManage = null
+                    }) { Text("Save nickname") }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(onClick = {
+                            friendToRemove = friend
+                            friendToManage = null
+                        }) { Text("Remove friend", color = SpacePalette.danger) }
+                        TextButton(onClick = { friendToManage = null }) { Text("Cancel") }
+                    }
+                },
+                containerColor = SpacePalette.panel,
+            )
+        }
+        friendToRemove?.let { friend ->
+            AlertDialog(
+                onDismissRequest = { friendToRemove = null },
+                title = { Text("Remove friend?") },
+                text = { Text("This removes ${friend.displayName ?: friend.username} from your friends list.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        onRemoveFriend(friend.id)
+                        friendToRemove = null
+                    }) { Text("Remove", color = SpacePalette.danger) }
+                },
+                dismissButton = { TextButton(onClick = { friendToRemove = null }) { Text("Cancel") } },
+                containerColor = SpacePalette.panel,
+            )
+        }
     }
 }
 
@@ -1694,7 +2376,7 @@ private fun FriendRow(
             }
         }
         Column(Modifier.weight(1f).padding(start = 9.dp)) {
-            Text(user.displayName ?: user.username, color = SpacePalette.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(user.nickname?.takeIf { it.isNotBlank() } ?: user.displayName ?: user.username, color = SpacePalette.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("@${user.username}", color = SpacePalette.secondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (secondaryAction != null && onSecondaryAction != null) {
@@ -1744,19 +2426,38 @@ private fun NotificationList(
 @Composable
 private fun ProfileScreen(
     user: SpaceUser?,
+    serverUrl: String,
     onOpenSettings: () -> Unit,
     onOpenSavedMessages: () -> Unit,
-    onEditProfile: (String, String, Uri?, Uri?) -> Unit,
+    onOpenSupport: () -> Unit,
+    onOpenNoteActivity: () -> Unit,
+    onEditProfile: (String, String, String, String, String, Int, Uri?, Uri?) -> Unit,
+    onUpdateMyNote: (String, String, String, String, Int?) -> Unit,
+    onDeleteMyNote: () -> Unit,
     onLogout: () -> Unit,
 ) {
     var editProfile by remember { mutableStateOf(false) }
+    var editNote by remember { mutableStateOf(false) }
     var displayName by remember(user?.id) { mutableStateOf(user?.displayName.orEmpty()) }
     var bio by remember(user?.id) { mutableStateOf(user?.bio.orEmpty()) }
+    var pronouns by remember(user?.id) { mutableStateOf(user?.pronouns.orEmpty()) }
+    var gradientColor1 by remember(user?.id) { mutableStateOf(user?.themeGradientColor1 ?: "#251435") }
+    var gradientColor2 by remember(user?.id) { mutableStateOf(user?.themeGradientColor2 ?: "#4b174f") }
+    var gradientAngle by remember(user?.id) { mutableFloatStateOf((user?.themeGradientAngle ?: 135).toFloat()) }
     var avatarUri by remember(user?.id) { mutableStateOf<Uri?>(null) }
     var bannerUri by remember(user?.id) { mutableStateOf<Uri?>(null) }
+    var noteText by remember(user?.id, user?.note?.text) { mutableStateOf(user?.note?.text.orEmpty()) }
+    var noteEmoji by remember(user?.id, user?.note?.emoji) { mutableStateOf(user?.note?.emoji.orEmpty()) }
+    var noteGif by remember(user?.id, user?.note?.gif) { mutableStateOf(user?.note?.gif.orEmpty()) }
+    var noteDuration by remember(user?.id, user?.note?.duration) {
+        mutableStateOf(user?.note?.duration ?: "1day")
+    }
+    var noteCustomMinutes by remember(user?.id, user?.note?.customDurationMinutes) {
+        mutableStateOf(user?.note?.customDurationMinutes?.toString() ?: "60")
+    }
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { avatarUri = it }
     val bannerPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { bannerUri = it }
-    Column(modifier = Modifier.fillMaxSize().background(SpacePalette.background)) {
+    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).background(SpacePalette.background)) {
         Row(Modifier.fillMaxWidth().height(56.dp).background(SpacePalette.panel).padding(horizontal = 17.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("You", color = SpacePalette.text, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             IconButton(onClick = onOpenSettings) { Icon(Icons.Rounded.Settings, "Settings", tint = SpacePalette.accentBright) }
@@ -1765,7 +2466,21 @@ private fun ProfileScreen(
             if (!user?.bannerUrl.isNullOrBlank()) {
                 AsyncImage(user?.bannerUrl, null, modifier = Modifier.fillMaxWidth().height(112.dp), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
             } else {
-                Box(Modifier.fillMaxWidth().height(100.dp).background(Color(0xFF251435)))
+                Box(
+                    Modifier.fillMaxWidth().height(100.dp).background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                colorFromHex(gradientColor1, Color(0xFF251435)),
+                                colorFromHex(gradientColor2, Color(0xFF4B174F)),
+                            ),
+                            start = Offset.Zero,
+                            end = Offset(
+                                x = (kotlin.math.cos(Math.toRadians(gradientAngle.toDouble())) * 1000).toFloat(),
+                                y = (kotlin.math.sin(Math.toRadians(gradientAngle.toDouble())) * 1000).toFloat(),
+                            ),
+                        ),
+                    ),
+                )
             }
             Row(Modifier.fillMaxWidth().padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!user?.avatarUrl.isNullOrBlank()) {
@@ -1783,13 +2498,65 @@ private fun ProfileScreen(
             user?.bio?.takeIf { it.isNotBlank() }?.let {
                 Text(it, color = SpacePalette.secondary, fontSize = 13.sp, modifier = Modifier.padding(start = 15.dp, end = 15.dp, bottom = 14.dp))
             }
+            user?.pronouns?.takeIf { it.isNotBlank() }?.let {
+                Text(it, color = SpacePalette.secondary, fontSize = 12.sp, modifier = Modifier.padding(start = 15.dp, end = 15.dp, bottom = 12.dp))
+            }
+            user?.note?.let { note ->
+                if (note.emoji?.isNotBlank() == true || note.text.isNotBlank()) {
+                    Text(
+                        listOfNotNull(note.emoji?.takeIf(String::isNotBlank), note.text.takeIf(String::isNotBlank)).joinToString(" "),
+                        color = SpacePalette.text,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(start = 15.dp, end = 15.dp, bottom = 10.dp),
+                    )
+                }
+                note.customEmojiUrl?.takeIf(String::isNotBlank)?.let { emojiUrl ->
+                    val imageUrl = if (emojiUrl.startsWith("/")) "${serverUrl.trimEnd('/')}$emojiUrl" else emojiUrl
+                    AsyncImage(
+                        model = imageUrl,
+                        contentDescription = note.customEmojiName ?: "Custom note emoji",
+                        modifier = Modifier.size(36.dp).padding(start = 12.dp, bottom = 4.dp),
+                    )
+                }
+                note.songName?.takeIf(String::isNotBlank)?.let { songName ->
+                    Text(
+                        listOfNotNull("♫ $songName", note.songArtists?.takeIf(String::isNotBlank)).joinToString(" · "),
+                        color = SpacePalette.secondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(start = 15.dp, end = 15.dp, bottom = 8.dp),
+                    )
+                }
+                note.gif?.takeIf(String::isNotBlank)?.let { gif ->
+                    val imageUrl = if (gif.startsWith("/")) "${serverUrl.trimEnd('/')}$gif" else gif
+                    AsyncImage(
+                        model = imageUrl,
+                        contentDescription = "Profile note GIF",
+                        modifier = Modifier.fillMaxWidth().height(150.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                    )
+                }
+            }
         }
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButtonLike("Edit profile", { editProfile = true }, modifier = Modifier.fillMaxWidth())
+            TextButtonLike(
+                if (user?.note != null) "Edit note" else "Set a note",
+                {
+                    noteText = user?.note?.text.orEmpty()
+                    noteEmoji = user?.note?.emoji.orEmpty()
+                    noteGif = user?.note?.gif.orEmpty()
+                    noteDuration = user?.note?.duration ?: "1day"
+                    noteCustomMinutes = user?.note?.customDurationMinutes?.toString() ?: "60"
+                    editNote = true
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
             ProfileAction(Icons.Rounded.Star, "Saved messages", "Your private bookmarks", onOpenSavedMessages)
+            ProfileAction(Icons.Rounded.Explore, "Friends’ notes", "See activity and react to notes", onOpenNoteActivity)
+            ProfileAction(Icons.Rounded.ChatBubbleOutline, "Help & support", "Submit and follow up on tickets", onOpenSupport)
             ProfileAction(Icons.Rounded.Settings, "Settings", "Account, appearance, chat and privacy", onOpenSettings)
         }
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(16.dp))
         TextButtonLike("Log out", onLogout, modifier = Modifier.padding(16.dp))
     }
     if (editProfile) {
@@ -1811,6 +2578,26 @@ private fun ProfileScreen(
                         minLines = 2,
                         maxLines = 4,
                     )
+                    OutlinedTextField(
+                        value = pronouns,
+                        onValueChange = { if (it.length <= 50) pronouns = it },
+                        label = { Text("Pronouns") },
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = gradientColor1,
+                        onValueChange = { if (it.length <= 7) gradientColor1 = it },
+                        label = { Text("Card gradient · first color (#RRGGBB)") },
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = gradientColor2,
+                        onValueChange = { if (it.length <= 7) gradientColor2 = it },
+                        label = { Text("Card gradient · second color (#RRGGBB)") },
+                        singleLine = true,
+                    )
+                    Text("Gradient angle · ${gradientAngle.toInt()}°", color = SpacePalette.secondary, fontSize = 12.sp)
+                    Slider(value = gradientAngle, onValueChange = { gradientAngle = it }, valueRange = 0f..360f)
                     TextButtonLike(
                         avatarUri?.lastPathSegment?.let { "Avatar selected: $it" } ?: "Choose avatar",
                         { avatarPicker.launch("image/*") },
@@ -1823,14 +2610,134 @@ private fun ProfileScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    onEditProfile(displayName.trim(), bio.trim(), avatarUri, bannerUri)
+                    onEditProfile(
+                        displayName.trim(),
+                        bio.trim(),
+                        pronouns.trim(),
+                        gradientColor1.trim(),
+                        gradientColor2.trim(),
+                        gradientAngle.toInt(),
+                        avatarUri,
+                        bannerUri,
+                    )
                     editProfile = false
-                }, enabled = displayName.isNotBlank()) { Text("Save") }
+                }, enabled = displayName.isNotBlank() &&
+                    Regex("^#[0-9A-Fa-f]{6}$").matches(gradientColor1) &&
+                    Regex("^#[0-9A-Fa-f]{6}$").matches(gradientColor2)) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { editProfile = false }) { Text("Cancel") } },
             containerColor = SpacePalette.panel,
         )
     }
+    if (editNote) {
+        AlertDialog(
+            onDismissRequest = { editNote = false },
+            title = { Text(if (user?.note == null) "Set a note" else "Edit note") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = noteText,
+                        onValueChange = { if (it.length <= 150) noteText = it },
+                        label = { Text("Note") },
+                        minLines = 2,
+                        maxLines = 4,
+                    )
+                    OutlinedTextField(
+                        value = noteEmoji,
+                        onValueChange = { if (it.length <= 16) noteEmoji = it },
+                        label = { Text("Emoji (optional)") },
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = noteGif,
+                        onValueChange = { if (it.length <= 2048) noteGif = it },
+                        label = { Text("GIF URL (optional)") },
+                        singleLine = true,
+                    )
+                    Text("Visible for", color = SpacePalette.secondary, fontSize = 12.sp)
+                    if (user?.note?.songName != null || user?.note?.customEmojiUrl != null) {
+                        Text(
+                            "Attached song and custom emoji remain with this note when edited.",
+                            color = SpacePalette.secondary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("1hour", "4hours", "1day", "custom", "manual").forEach { duration ->
+                            TextButton(onClick = { noteDuration = duration }) {
+                                Text(
+                                    when (duration) {
+                                        "1hour" -> "1h"
+                                        "4hours" -> "4h"
+                                        "1day" -> "1 day"
+                                        "custom" -> "Custom"
+                                        else -> "Never"
+                                    },
+                                    color = if (noteDuration == duration) SpacePalette.accentBright else SpacePalette.secondary,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                        }
+                    }
+                    if (noteDuration == "custom") {
+                        OutlinedTextField(
+                            value = noteCustomMinutes,
+                            onValueChange = { value ->
+                                if (value.length <= 6 && value.all(Char::isDigit)) noteCustomMinutes = value
+                            },
+                            label = { Text("Duration in minutes (1-527040)") },
+                            singleLine = true,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onUpdateMyNote(
+                            noteText.trim(),
+                            noteEmoji.trim(),
+                            noteGif.trim(),
+                            noteDuration,
+                            if (noteDuration == "custom") noteCustomMinutes.toIntOrNull() else null,
+                        )
+                        editNote = false
+                    },
+                    enabled = (
+                        noteText.isNotBlank() ||
+                            noteEmoji.isNotBlank() ||
+                            noteGif.isNotBlank() ||
+                            user?.note?.customEmojiUrl != null ||
+                            user?.note?.songName != null
+                        ) &&
+                        (noteDuration != "custom" || noteCustomMinutes.toIntOrNull()?.let { it in 1..527040 } == true),
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                Row {
+                    if (user?.note != null) {
+                        TextButton(onClick = {
+                            onDeleteMyNote()
+                            editNote = false
+                        }) { Text("Delete", color = SpacePalette.danger) }
+                    }
+                    TextButton(onClick = { editNote = false }) { Text("Cancel") }
+                }
+            },
+            containerColor = SpacePalette.panel,
+        )
+    }
+}
+
+private fun colorFromHex(value: String, fallback: Color): Color {
+    val hex = value.removePrefix("#")
+    val parsed = if (hex.length == 6) hex.toLongOrNull(16) else null
+    if (parsed == null) return fallback
+    return Color(
+        red = ((parsed shr 16) and 0xFF).toFloat() / 255f,
+        green = ((parsed shr 8) and 0xFF).toFloat() / 255f,
+        blue = (parsed and 0xFF).toFloat() / 255f,
+    )
 }
 
 @Composable
@@ -2168,6 +3075,7 @@ private fun MembersDrawer(
     onTimeoutMember: (String, String, Int) -> Unit,
     roles: List<SpaceRoleSummary>,
     onSetMemberRoles: (String, String, List<String>) -> Unit,
+    onSetNickname: (String, String, String) -> Unit,
 ) {
     var selectedMember by remember { mutableStateOf<SpaceUser?>(null) }
     var pendingBlock by remember { mutableStateOf<SpaceUser?>(null) }
@@ -2218,6 +3126,25 @@ private fun MembersDrawer(
                 val canKick = (permissions and (1 shl 12)) != 0
                 val canBan = (permissions and (1 shl 13)) != 0
                 val canTimeout = (permissions and (1 shl 27)) != 0
+                val canChangeOwnNickname = member.id == currentUserId && (permissions and (1 shl 10)) != 0
+                val canManageNicknames = member.id != currentUserId && (permissions and (1 shl 11)) != 0
+                if (spaceId != null && (canChangeOwnNickname || canManageNicknames)) {
+                    var nicknameDraft by remember(member.id, member.nickname) { mutableStateOf(member.nickname.orEmpty()) }
+                    OutlinedTextField(
+                        value = nicknameDraft,
+                        onValueChange = { nicknameDraft = it.take(32) },
+                        label = { Text("Space nickname") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = {
+                            onSetNickname(spaceId, member.id, nicknameDraft.trim())
+                            selectedMember = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Save nickname") }
+                }
                 if (spaceId != null && member.id != currentUserId) {
                     if (canKick) {
                         TextButtonLike(

@@ -31,17 +31,53 @@ to reset a forgotten password while re-encrypting the same private key for the
 new password. Keep the recovery key somewhere safe; it is shown once and is
 required to restore encrypted history after a password reset.
 
+Account settings include server-backed presence and custom activity, privacy
+controls, friend nicknames/removal, account-data export, and account deletion.
+Favorite GIFs are synchronized through the existing account API and are
+available from the chat GIF picker. Account export contains the profile fields
+and local app preferences currently exposed by the website export; it is not
+a full archive of messages or server data.
+
+Android users can create support tickets, view their ticket history, reply
+with attachments, and reopen resolved tickets. Staff ticket administration
+remains website-only. Ticket content and uploads are stored for support staff
+and are not end-to-end encrypted.
+
+The profile screen supports the website's expiring status notes, including
+text, emoji, GIF URLs, custom durations, and deletion. Existing custom emoji
+and legacy song attachments are retained when editing a note.
+
+The profile editor also syncs pronouns and the website-compatible two-color
+identity-card gradient. Space administration includes category permission
+overwrites and syncing them to channels, channel/category ordering, ownership
+transfer, and revoking Space-wide or channel invites where the account has the
+required permissions. Managers can also change the Space icon/banner, manage
+custom emoji and stickers, and edit member nicknames when their roles permit
+it. The app does not offer a server-side content filter for E2EE messages,
+because the server cannot inspect their contents. Appearance settings include
+the 16 built-in palettes and a locally saved custom background, panel, and
+accent palette; the web Theme Studio's wallpapers, font selection, and
+per-chat styling are not yet available on Android.
+
+When the Space owner enables sharing encrypted history with new members, the
+Android client re-wraps eligible v3 message keys for the joining member and
+sends the wrapped keys to the existing Space history-sharing API. Messages
+that are legacy/plaintext, inaccessible to the target, or lack a usable source
+key are not made readable by this process; members without a public
+encryption key are reported to the owner.
+
 The web client keeps its working key in IndexedDB. Legacy plaintext
 `localStorage`/`sessionStorage` private-key copies are migrated into IndexedDB
 and removed when possible. This local browser copy is not itself password
 encrypted; the password-encrypted account backup is what enables recovery on
 another device.
 
-Private chat files use a random per-file AES-256-GCM key. The uploaded file is
-ciphertext; its key and IV are carried inside the existing encrypted v2/v3
-message payload. The web and Android clients decrypt after download. This does
-not introduce a new message-envelope version or claim the unspecified
-`AetherCipher-128` wire format.
+Private chat files use a random per-file AES-256-GCM key. Android supports up
+to five files on one message. The uploaded files are ciphertext; their keys
+and IVs are carried inside the existing encrypted v2/v3 message payload. The
+web and Android clients decrypt after download. This does not introduce a new
+message-envelope version or claim the unspecified `AetherCipher-128` wire
+format.
 
 Active voice/call sessions use an Android microphone/camera foreground service
 and ongoing notification while connected. Remote incoming-call and message

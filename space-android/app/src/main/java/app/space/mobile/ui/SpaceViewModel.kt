@@ -19,6 +19,9 @@ import app.space.mobile.data.network.BootstrapSnapshot
 import app.space.mobile.data.network.ChatMessage
 import app.space.mobile.data.network.SpaceApiClient
 import app.space.mobile.data.network.SpaceApiException
+import app.space.mobile.data.network.SupportTicket
+import app.space.mobile.data.network.MessageKeyPacket
+import app.space.mobile.data.network.TicketUploadPart
 import app.space.mobile.data.network.UserProfile
 import app.space.mobile.data.security.AndroidCredentialStore
 import app.space.mobile.data.socket.RealtimeEvent
@@ -26,6 +29,7 @@ import app.space.mobile.data.socket.RealtimeMessage
 import app.space.mobile.data.socket.SpaceRealtimeClient
 import app.space.mobile.media.NativeWebRtcPeerEngine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -53,6 +58,15 @@ import java.security.SecureRandom
 private const val MAX_ENCRYPTED_ATTACHMENT_BYTES = 40 * 1024 * 1024
 private const val RECOVERY_KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
+private fun generateAccountRecoveryKey(): String {
+    val random = SecureRandom()
+    return (0 until 24)
+        .map { RECOVERY_KEY_ALPHABET[random.nextInt(RECOVERY_KEY_ALPHABET.length)] }
+        .joinToString("")
+        .chunked(4)
+        .joinToString("-")
+}
+
 class SpaceViewModel(application: Application) : AndroidViewModel(application), SpaceActions {
     private val credentials = AndroidCredentialStore(application)
     private val crypto = SpaceCoreBridge()
@@ -65,15 +79,6 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
             themeId = preferences.getString("theme_id", "cyber-goth") ?: "cyber-goth",
             textScale = preferences.getFloat("text_scale", 1f),
         )
-
-private fun generateAccountRecoveryKey(): String {
-        val random = SecureRandom()
-        return (0 until 24)
-            .map { RECOVERY_KEY_ALPHABET[random.nextInt(RECOVERY_KEY_ALPHABET.length)] }
-            .joinToString("")
-            .chunked(4)
-            .joinToString("-")
-}
     )
     val state: StateFlow<SpaceUiState> = _state.asStateFlow()
 
@@ -93,6 +98,8 @@ private fun generateAccountRecoveryKey(): String {
     private var mediaEngine: NativeWebRtcPeerEngine? = null
     private var mediaSessionId: String? = null
     private val pendingMediaSignals = mutableMapOf<String, MutableList<Pair<String, JSONObject>>>()
+    private val historyShareAttempts = mutableSetOf<String>()
+    private val historyShareInFlight = mutableSetOf<String>()
     private val subscriptions = mutableListOf<AutoCloseable>()
 
     init {
@@ -248,21 +255,349 @@ private fun generateAccountRecoveryKey(): String {
         }
     }
 
-    override fun updateProfile(displayName: String, bio: String, avatar: Uri?, banner: Uri?) {
+    override fun updateProfile(
+        displayName: String,
+        bio: String,
+        pronouns: String,
+        gradientColor1: String,
+        gradientColor2: String,
+        gradientAngle: Int,
+        avatar: Uri?,
+        banner: Uri?,
+    ) {
         if (displayName.isBlank()) {
             _state.update { it.copy(error = "Display name cannot be blank.") }
+            return
+        }
+        val gradientColorPattern = Regex("^#[0-9A-Fa-f]{6}$")
+        if (!gradientColorPattern.matches(gradientColor1) || !gradientColorPattern.matches(gradientColor2)) {
+            _state.update { it.copy(error = "Gradient colors must use #RRGGBB format.") }
             return
         }
         viewModelScope.launch {
             try {
                 val avatarUrl = avatar?.let { uploadUri(it).first }
                 val bannerUrl = banner?.let { uploadUri(it).first }
-                api.updateProfile(displayName.trim(), bio.trim().ifBlank { null }, avatarUrl, bannerUrl)
+                api.updateProfile(
+                    displayName.trim(),
+                    bio.trim().ifBlank { null },
+                    pronouns.trim().ifBlank { null },
+                    gradientColor1,
+                    gradientColor2,
+                    gradientAngle.coerceIn(0, 360),
+                    avatarUrl,
+                    bannerUrl,
+                )
                 reloadWorkspace()
             } catch (error: Exception) {
                 publishError(error)
             }
         }
+    }
+
+    override fun updatePresenceStatus(status: String) {
+        if (status !in setOf("active", "inactive", "dnd", "offline")) {
+            publishError(IllegalArgumentException("Choose a supported presence status."))
+            return
+        }
+        viewModelScope.launch {
+            try {
+                api.updatePresenceStatus(status)
+                _state.update { current ->
+                    current.copy(user = current.user?.copy(status = status))
+                }
+            } catch (error: Exception) {
+                publishError(error)
+            }
+        }
+    }
+
+    override fun updateCustomActivity(activity: String) {
+        val normalized = activity.trim()
+        if (normalized.length > 100) {
+            publishError(IllegalArgumentException("Custom activity must be 100 characters or fewer."))
+            return
+        }
+        viewModelScope.launch {
+            try {
+                api.updateCustomActivity(normalized)
+                _state.update { current ->
+                    current.copy(user = current.user?.copy(customActivity = normalized.ifBlank { null }))
+                }
+            } catch (error: Exception) {
+                publishError(error)
+            }
+        }
+    }
+
+    override fun updateMyNote(
+        text: String,
+        emoji: String,
+        gif: String,
+        duration: String,
+        customDurationMinutes: Int?,
+    ) {
+        val noteText = text.trim()
+        val noteEmoji = emoji.trim()
+        val noteGif = gif.trim()
+        if (noteText.length > 150 || noteEmoji.length > 16 || noteGif.length > 2048) {
+            publishError(IllegalArgumentException("Note text, emoji, or GIF URL exceeds its allowed length."))
+            return
+        }
+        if (noteText.isBlank() && noteEmoji.isBlank() && noteGif.isBlank()) {
+            publishError(IllegalArgumentException("Add text, an emoji, or a GIF to your note."))
+            return
+        }
+        if (noteGif.isNotBlank() &&
+            !noteGif.startsWith("/uploads/") &&
+            !noteGif.startsWith("https://", ignoreCase = true) &&
+            !noteGif.startsWith("http://", ignoreCase = true)
+        ) {
+            publishError(IllegalArgumentException("GIF must be an HTTP(S) URL or a Space upload path."))
+            return
+        }
+        if (duration !in setOf("1hour", "4hours", "1day", "manual", "custom")) {
+            publishError(IllegalArgumentException("Choose a supported note duration."))
+            return
+        }
+        if (duration == "custom" && (customDurationMinutes == null || customDurationMinutes !in 1..527040)) {
+            publishError(IllegalArgumentException("Custom note duration must be from 1 minute to 366 days."))
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val currentNote = _state.value.user?.note
+                api.updateMyNote(
+                    noteText,
+                    noteEmoji,
+                    noteGif,
+                    duration,
+                    customDurationMinutes,
+                    currentNote?.customEmojiJson,
+                )
+                reloadWorkspace()
+            } catch (error: Exception) {
+                publishError(error)
+            }
+        }
+    }
+
+    override fun deleteMyNote() {
+        viewModelScope.launch {
+            try {
+                api.deleteMyNote()
+                reloadWorkspace()
+            } catch (error: Exception) {
+                publishError(error)
+            }
+        }
+    }
+
+    override fun deleteAccount() {
+        if (_state.value.accountDeletionBusy) return
+        viewModelScope.launch {
+            _state.update { it.copy(accountDeletionBusy = true, error = null) }
+            try {
+                api.deleteAccount()
+                logout()
+            } catch (error: Exception) {
+                _state.update { it.copy(accountDeletionBusy = false) }
+                publishError(error)
+            }
+        }
+    }
+
+    override fun loadNoteActivity() {
+        if (_state.value.activityLoading) return
+        viewModelScope.launch {
+            _state.update { it.copy(activityLoading = true) }
+            try {
+                refreshNoteActivity()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                publishError(error)
+            } finally {
+                _state.update { it.copy(activityLoading = false) }
+            }
+        }
+    }
+
+    override fun reactToNote(userId: String, emoji: String, customEmoji: CustomSpaceEmojiSummary?) {
+        if (userId.isBlank() || (emoji.isBlank() && customEmoji == null)) {
+            publishError(IllegalArgumentException("Choose a note and an emoji reaction."))
+            return
+        }
+        viewModelScope.launch {
+            try {
+                api.reactToNote(userId, emoji, customEmoji)
+                refreshNoteActivity()
+            } catch (error: Exception) {
+                publishError(error)
+            }
+        }
+    }
+
+    override fun replyToNote(user: SpaceUser, noteText: String) {
+        val notePreview = noteText.trim().take(120)
+        if (notePreview.isBlank()) return
+        openMemberMessage(user)
+        _state.update {
+            it.copy(pendingMessageDraft = "Replying to note: \"$notePreview\"\n\n")
+        }
+    }
+
+    override fun clearPendingMessageDraft() {
+        _state.update { it.copy(pendingMessageDraft = null) }
+    }
+
+    override fun loadSupportTickets() {
+        val userId = _state.value.user?.id
+            ?: return publishSupportError("Sign in to view your support tickets.")
+        if (_state.value.supportLoading) return
+        viewModelScope.launch {
+            _state.update { it.copy(supportLoading = true, supportError = null, supportMessage = null) }
+            try {
+                val tickets = api.supportTickets(userId)
+                if (_state.value.user?.id == userId) {
+                    _state.update { it.copy(supportTickets = tickets) }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                publishSupportError(errorMessage(error))
+            } finally {
+                _state.update { it.copy(supportLoading = false) }
+            }
+        }
+    }
+
+    override fun createSupportTicket(
+        type: String,
+        subject: String,
+        description: String,
+        category: String,
+        attachments: List<Uri>,
+    ) {
+        val cleanSubject = subject.trim()
+        val cleanDescription = description.trim()
+        if (cleanSubject.isBlank() || cleanSubject.length > 200 || cleanDescription.isBlank() || cleanDescription.length > 10_000) {
+            publishSupportError("Add a subject and description within the displayed limits.")
+            return
+        }
+        if (attachments.size > 5) {
+            publishSupportError("Choose no more than five attachments.")
+            return
+        }
+        if (_state.value.supportSubmitting) return
+        viewModelScope.launch {
+            _state.update { it.copy(supportSubmitting = true, supportError = null, supportMessage = null) }
+            try {
+                val ticket = api.createSupportTicket(
+                    type,
+                    cleanSubject,
+                    cleanDescription,
+                    category,
+                    attachments.map(::ticketUploadPart),
+                )
+                _state.update {
+                    it.copy(
+                        supportTickets = (listOf(ticket) + it.supportTickets.filterNot { current -> current.id == ticket.id })
+                            .sortedByDescending { current -> current.createdAt },
+                        supportMessage = "Ticket submitted. Customer service will respond here.",
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                publishSupportError(errorMessage(error))
+            } finally {
+                _state.update { it.copy(supportSubmitting = false) }
+            }
+        }
+    }
+
+    override fun replyToSupportTicket(ticketId: String, content: String, attachments: List<Uri>) {
+        val cleanContent = content.trim()
+        if (cleanContent.isBlank() && attachments.isEmpty()) {
+            publishSupportError("Write a reply or attach a file.")
+            return
+        }
+        if (cleanContent.length > 5_000) {
+            publishSupportError("Replies must be 5,000 characters or fewer.")
+            return
+        }
+        if (attachments.size > 5) {
+            publishSupportError("Choose no more than five attachments.")
+            return
+        }
+        if (_state.value.supportSubmitting) return
+        viewModelScope.launch {
+            _state.update { it.copy(supportSubmitting = true, supportError = null, supportMessage = null) }
+            try {
+                val ticket = api.replyToSupportTicket(
+                    ticketId,
+                    cleanContent,
+                    attachments.map(::ticketUploadPart),
+                )
+                replaceSupportTicket(ticket, "Reply sent.")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                publishSupportError(errorMessage(error))
+            } finally {
+                _state.update { it.copy(supportSubmitting = false) }
+            }
+        }
+    }
+
+    override fun reopenSupportTicket(ticketId: String) {
+        if (_state.value.supportSubmitting) return
+        viewModelScope.launch {
+            _state.update { it.copy(supportSubmitting = true, supportError = null, supportMessage = null) }
+            try {
+                val ticket = api.reopenSupportTicket(ticketId)
+                replaceSupportTicket(ticket, "Ticket reopened.")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                publishSupportError(errorMessage(error))
+            } finally {
+                _state.update { it.copy(supportSubmitting = false) }
+            }
+        }
+    }
+
+    override fun clearSupportFeedback() {
+        _state.update { it.copy(supportError = null, supportMessage = null) }
+    }
+
+    private fun ticketUploadPart(uri: Uri): TicketUploadPart {
+        val resolver = getApplication<Application>().contentResolver
+        return TicketUploadPart(
+            fileName = displayFileName(uri),
+            contentType = resolver.getType(uri) ?: "application/octet-stream",
+            openStream = { resolver.openInputStream(uri) },
+        )
+    }
+
+    private fun replaceSupportTicket(ticket: SupportTicket, message: String) {
+        _state.update {
+            it.copy(
+                supportTickets = it.supportTickets.map { current -> if (current.id == ticket.id) ticket else current },
+                supportMessage = message,
+            )
+        }
+    }
+
+    private fun publishSupportError(message: String) {
+        _state.update { it.copy(supportError = message, supportMessage = null) }
+    }
+
+    private suspend fun refreshNoteActivity() {
+        val activityUsers = api.noteActivity()
+            .mapNotNull { it.toJsonObject().toSpaceUser().takeIf { user -> user.id.isNotBlank() } }
+        _state.update { it.copy(activityUsers = activityUsers) }
     }
 
     override fun unlockKeys(passphrase: String) {
@@ -397,11 +732,14 @@ private fun generateAccountRecoveryKey(): String {
     }
 
     override fun selectSpace(space: SpaceSummary) {
+        clearTranslation()
         leaveCurrentRoom()
         _state.update {
             it.copy(
                 destination = AppDestination.SPACES,
                 selectedSpaceId = space.id,
+                spaceSettings = null,
+                spaceAssets = emptyList(),
                 spacePermissions = 0,
                 selectedChannelId = null,
                 selectedThreadId = null,
@@ -444,12 +782,21 @@ private fun generateAccountRecoveryKey(): String {
                         spaceRoles = parseSpaceRoles(details),
                         spaceCategories = parseSpaceCategories(details),
                         spacePermissions = permissions,
+                        spaceSettings = parseSpaceSettings(details),
+                        spaceAssets = parseSpaceAssets(details),
                     )
                 }
                 val requestedChannelId = pendingChannelSelection
                 pendingChannelSelection = null
                 (channels.firstOrNull { it.id == requestedChannelId && !it.kind.equals("voice", true) }
                     ?: channels.firstOrNull { !it.kind.equals("voice", true) })?.let(::selectChannel)
+                if (parseSpaceSettings(details).shareHistoryWithNewMembers) {
+                    try {
+                        shareEncryptedSpaceHistory(space.id, details)
+                    } catch (error: Exception) {
+                        publishError(error)
+                    }
+                }
             } catch (error: Exception) {
                 pendingChannelSelection = null
                 publishError(error)
@@ -458,6 +805,7 @@ private fun generateAccountRecoveryKey(): String {
     }
 
     override fun selectChannel(channel: ChannelSummary) {
+        clearTranslation()
         val spaceId = _state.value.selectedSpaceId ?: return
         val oldRoomId = _state.value.selectedRoomId
         val roomId = if (channel.kind.equals("voice", true)) null else "space:$spaceId:${channel.id}"
@@ -508,7 +856,150 @@ private fun generateAccountRecoveryKey(): String {
         }
     }
 
+    override fun updateSpaceSettings(updates: SpaceSettingsUpdate) {
+        val spaceId = _state.value.selectedSpaceId
+            ?: return publishError(IllegalStateException("Select a Space before changing its settings."))
+        viewModelScope.launch {
+            try {
+                val updated = api.updateSpaceSettings(spaceId, updates).toJsonObject()
+                selectedSpaceDetails = updated
+                val settings = parseSpaceSettings(updated)
+                _state.update { current ->
+                    current.copy(
+                        spaceSettings = settings,
+                        spaceAssets = parseSpaceAssets(updated),
+                        spaces = current.spaces.map { if (it.id == spaceId) it.copy(name = settings.name) else it },
+                    )
+                }
+                if (settings.shareHistoryWithNewMembers) {
+                    shareEncryptedSpaceHistory(spaceId, updated)
+                }
+            } catch (error: Exception) {
+                publishError(error)
+            }
+        }
+    }
+
+    override fun deleteCurrentSpace() {
+        val spaceId = _state.value.selectedSpaceId
+            ?: return publishError(IllegalStateException("Select a Space before deleting it."))
+        val space = _state.value.spaces.firstOrNull { it.id == spaceId }
+        if (space?.ownerId != _state.value.user?.id) {
+            publishError(IllegalStateException("Only the Space owner can delete this Space."))
+            return
+        }
+        viewModelScope.launch {
+            try {
+                api.deleteSpace(spaceId)
+                leaveCurrentRoom()
+                selectedSpaceDetails = null
+                val spaces = api.spaces().map(::toUiSpace)
+                _state.update {
+                    it.copy(
+                        spaces = spaces,
+                        selectedSpaceId = null,
+                        selectedChannelId = null,
+                        selectedRoomId = null,
+                        spaceSettings = null,
+                        spaceAssets = emptyList(),
+                        channels = emptyList(),
+                        members = emptyList(),
+                        spaceRoles = emptyList(),
+                        spaceCategories = emptyList(),
+                        messages = emptyList(),
+                        error = null,
+                    )
+                }
+            } catch (error: Exception) {
+                publishError(error)
+            }
+        }
+    }
+
+    override fun uploadSpaceAsset(kind: String, name: String, associatedEmoji: String, uri: Uri) {
+        val spaceId = _state.value.selectedSpaceId
+            ?: return publishError(IllegalStateException("Select a Space before uploading assets."))
+        if (kind !in setOf("emojis", "stickers", "icon", "banner")) {
+            publishError(IllegalArgumentException("Choose an emoji, sticker, icon, or banner."))
+            return
+        }
+        val trimmedName = name.trim()
+        if (kind in setOf("emojis", "stickers") && (trimmedName.isBlank() || trimmedName.length > 32)) {
+            publishError(IllegalArgumentException("Asset names must be between 1 and 32 characters."))
+            return
+        }
+        if (kind == "stickers" && associatedEmoji.isBlank()) {
+            publishError(IllegalArgumentException("Choose an emoji for this sticker."))
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val resolver = getApplication<Application>().contentResolver
+                val part = TicketUploadPart(
+                    fileName = displayFileName(uri),
+                    contentType = resolver.getType(uri) ?: "application/octet-stream",
+                    openStream = { resolver.openInputStream(uri) },
+                )
+                val uploaded = api.uploadSpaceAsset(spaceId, kind, trimmedName, associatedEmoji.trim(), part).toJsonObject()
+                val details = api.spaceDetails(spaceId).toJsonObject()
+                selectedSpaceDetails = details
+                _state.update { current ->
+                    current.copy(
+                        spaceAssets = parseSpaceAssets(details),
+                        spaceSettings = parseSpaceSettings(details),
+                        spaces = current.spaces.map { space ->
+                            if (space.id != spaceId) space else space.copy(
+                                iconUrl = uploaded.optString("icon").takeIf(String::isNotBlank) ?: space.iconUrl,
+                                bannerUrl = uploaded.optString("banner").takeIf(String::isNotBlank) ?: space.bannerUrl,
+                            )
+                        },
+                        error = null,
+                    )
+                }
+            } catch (error: Exception) {
+                publishError(error)
+            }
+        }
+    }
+
+    override fun deleteSpaceAsset(kind: String, assetId: String) {
+        val spaceId = _state.value.selectedSpaceId
+            ?: return publishError(IllegalStateException("Select a Space before managing assets."))
+        viewModelScope.launch {
+            try {
+                api.deleteSpaceAsset(spaceId, kind, assetId)
+                _state.update { current ->
+                    current.copy(spaceAssets = current.spaceAssets.filterNot { it.id == assetId })
+                }
+            } catch (error: Exception) {
+                publishError(error)
+            }
+        }
+    }
+
+    override fun setSpaceMemberNickname(spaceId: String, userId: String, nickname: String) {
+        if (nickname.length > 32) {
+            publishError(IllegalArgumentException("Space nicknames must be 32 characters or fewer."))
+            return
+        }
+        viewModelScope.launch {
+            try {
+                api.setSpaceMemberNickname(spaceId, userId, nickname)
+                _state.update { current ->
+                    current.copy(
+                        members = current.members.map { member ->
+                            if (member.id == userId) member.copy(nickname = nickname.trim().ifBlank { null }) else member
+                        },
+                    )
+                }
+            } catch (error: Exception) {
+                publishError(error)
+            }
+        }
+    }
+
     override fun openThread(thread: SpaceThreadSummary) {
+        clearTranslation()
         val spaceId = _state.value.selectedSpaceId ?: return
         val channelId = _state.value.selectedChannelId ?: return
         val oldRoomId = _state.value.selectedRoomId
@@ -531,6 +1022,7 @@ private fun generateAccountRecoveryKey(): String {
     }
 
     override fun closeThread() {
+        clearTranslation()
         val spaceId = _state.value.selectedSpaceId ?: return
         val channelId = _state.value.selectedChannelId ?: return
         val oldRoomId = _state.value.selectedRoomId
@@ -866,6 +1358,7 @@ private fun generateAccountRecoveryKey(): String {
     }
 
     override fun openConversation(conversation: ConversationSummary) {
+        clearTranslation()
         leaveCurrentRoom()
         _state.update {
             it.copy(
@@ -1066,6 +1559,20 @@ private fun generateAccountRecoveryKey(): String {
         }
     }
 
+    override fun toggleFavoriteGif(url: String) {
+        val normalized = url.trim()
+        if (normalized.isBlank()) return
+        val shouldFavorite = normalized !in _state.value.favoriteGifs
+        viewModelScope.launch {
+            try {
+                val updated = api.setFavoriteGif(normalized, shouldFavorite)
+                _state.update { it.copy(favoriteGifs = updated) }
+            } catch (error: Exception) {
+                publishError(error)
+            }
+        }
+    }
+
     override fun sendFriendRequest(userId: String) {
         viewModelScope.launch {
             try {
@@ -1082,6 +1589,42 @@ private fun generateAccountRecoveryKey(): String {
             try {
                 api.respondToFriendRequest(userId, accept)
                 reloadWorkspace()
+            } catch (error: Exception) {
+                publishError(error)
+            }
+        }
+    }
+
+    override fun removeFriend(userId: String) {
+        viewModelScope.launch {
+            try {
+                api.removeFriend(userId)
+                _state.update { current ->
+                    current.copy(friends = current.friends.filterNot { it.id == userId })
+                }
+                reloadWorkspace()
+            } catch (error: Exception) {
+                publishError(error)
+            }
+        }
+    }
+
+    override fun setFriendNickname(userId: String, nickname: String) {
+        val normalized = nickname.trim()
+        if (normalized.length > 64) {
+            publishError(IllegalArgumentException("Friend nicknames must be 64 characters or fewer."))
+            return
+        }
+        viewModelScope.launch {
+            try {
+                api.setFriendNickname(userId, normalized)
+                _state.update { current ->
+                    current.copy(
+                        friends = current.friends.map {
+                            if (it.id == userId) it.copy(nickname = normalized.ifBlank { null }) else it
+                        }
+                    )
+                }
             } catch (error: Exception) {
                 publishError(error)
             }
@@ -1242,6 +1785,44 @@ private fun generateAccountRecoveryKey(): String {
 
     override fun deleteSpaceCategory(categoryId: String) {
         mutateSelectedSpace { spaceId -> api.deleteSpaceCategory(spaceId, categoryId) }
+    }
+
+    override fun updateSpaceCategory(
+        categoryId: String,
+        name: String,
+        overwrites: List<ChannelPermissionOverwriteSummary>,
+    ) {
+        val normalized = name.trim()
+        if (normalized.isBlank()) {
+            publishError(IllegalArgumentException("Enter a category name."))
+            return
+        }
+        mutateSelectedSpace { spaceId ->
+            api.updateSpaceCategory(spaceId, categoryId, normalized, overwrites)
+        }
+    }
+
+    override fun syncSpaceCategoryChannels(categoryId: String) {
+        mutateSelectedSpace { spaceId -> api.syncSpaceCategoryChannels(spaceId, categoryId) }
+    }
+
+    override fun transferSpaceOwnership(userId: String) {
+        val spaceId = _state.value.selectedSpaceId ?: return
+        viewModelScope.launch {
+            try {
+                api.transferSpaceOwnership(spaceId, userId)
+                _state.update { current ->
+                    current.copy(
+                        spaces = current.spaces.map {
+                            if (it.id == spaceId) it.copy(ownerId = userId) else it
+                        },
+                    )
+                }
+                refreshSelectedSpace(spaceId)
+            } catch (error: Exception) {
+                publishError(error)
+            }
+        }
     }
 
     override fun createSpaceRole(name: String, permissions: Int) {
@@ -1440,6 +2021,18 @@ private fun generateAccountRecoveryKey(): String {
                     )
                 }
                 if (_state.value.selectedSpaceId == spaceId) _state.update { it.copy(spaceInvites = invites) }
+            } catch (error: Exception) {
+                publishError(error)
+            }
+        }
+    }
+
+    override fun deleteSpaceInvite(code: String) {
+        val spaceId = _state.value.selectedSpaceId ?: return
+        viewModelScope.launch {
+            try {
+                api.deleteSpaceInvite(spaceId, code)
+                loadSpaceInvites(spaceId)
             } catch (error: Exception) {
                 publishError(error)
             }
@@ -1646,17 +2239,17 @@ private fun generateAccountRecoveryKey(): String {
         }
     }
 
-    override fun sendMessage(text: String, attachment: Uri?, gifUrl: String?) {
+    override fun sendMessage(text: String, attachments: List<Uri>, gifUrl: String?) {
         val roomId = _state.value.selectedRoomId ?: return
-        if (text.isBlank() && attachment == null && gifUrl.isNullOrBlank()) return
+        if (text.isBlank() && attachments.isEmpty() && gifUrl.isNullOrBlank()) return
         viewModelScope.launch {
             _state.update { it.copy(isSending = true, error = null) }
             try {
                 val payload = JSONObject().put("text", text)
-                val attachments = JSONArray()
-                attachment?.let { uri ->
+                val payloadAttachments = JSONArray()
+                attachments.forEach { uri ->
                     val uploaded = uploadEncryptedUri(uri)
-                    attachments.put(
+                    payloadAttachments.put(
                         JSONObject()
                             .put("mediaType", uploaded.mediaType)
                             .put("mediaUrl", uploaded.url)
@@ -1666,7 +2259,7 @@ private fun generateAccountRecoveryKey(): String {
                     )
                 }
                 gifUrl?.takeIf { it.isNotBlank() }?.let {
-                    attachments.put(
+                    payloadAttachments.put(
                         JSONObject()
                             .put("mediaType", "image/gif")
                             .put("mediaUrl", it)
@@ -1674,7 +2267,7 @@ private fun generateAccountRecoveryKey(): String {
                             .put("fileSize", 0)
                     )
                 }
-                if (attachments.length() > 0) payload.put("attachments", attachments)
+                if (payloadAttachments.length() > 0) payload.put("attachments", payloadAttachments)
                 val reply = _state.value.replyTo
                 reply?.let {
                     payload.put(
@@ -1767,6 +2360,136 @@ private fun generateAccountRecoveryKey(): String {
                 _state.update { current -> current.copy(messages = current.messages.filterNot { it.id == message.id }) }
             } catch (error: Exception) {
                 publishError(error)
+            }
+        }
+    }
+
+    override fun translateMessage(message: MessageSummary) {
+        val text = message.text.trim()
+        if (text.isBlank()) {
+            _state.update {
+                it.copy(
+                    translationMessageId = message.id,
+                    translationOriginal = message.text,
+                    translationError = "This message has no text to translate.",
+                    translationLoading = false,
+                    translatedText = null,
+                    translationSourceLanguage = null,
+                )
+            }
+            return
+        }
+        val supportedLanguages = setOf(
+            "en", "es", "fr", "de", "it", "pt", "ru", "ja", "ko", "zh", "ar", "hi",
+            "tr", "nl", "pl", "sv", "el", "he", "id", "th", "vi", "uk",
+        )
+        val targetLanguage = Locale.getDefault().language.takeIf { it in supportedLanguages } ?: "en"
+        _state.update {
+            it.copy(
+                translationMessageId = message.id,
+                translationOriginal = message.text,
+                translatedText = null,
+                translationSourceLanguage = null,
+                translationLoading = true,
+                translationError = null,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val result = api.translateMessage(text, targetLanguage)
+                _state.update {
+                    if (it.translationMessageId != message.id) it else it.copy(
+                        translatedText = result.translatedText,
+                        translationSourceLanguage = result.detectedSourceLanguage,
+                        translationLoading = false,
+                    )
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                _state.update {
+                    if (it.translationMessageId != message.id) it else it.copy(
+                        translationLoading = false,
+                        translationError = errorMessage(error),
+                    )
+                }
+            }
+        }
+    }
+
+    override fun clearTranslation() {
+        _state.update {
+            it.copy(
+                translationMessageId = null,
+                translationOriginal = null,
+                translatedText = null,
+                translationSourceLanguage = null,
+                translationLoading = false,
+                translationError = null,
+            )
+        }
+    }
+
+    override fun forwardMessage(
+        message: MessageSummary,
+        targetUserId: String,
+        onComplete: (Result<Unit>) -> Unit,
+    ) {
+        val senderId = _state.value.user?.id
+        if (senderId.isNullOrBlank() || senderId == targetUserId) {
+            onComplete(Result.failure(IllegalArgumentException("Choose another user to forward this message to.")))
+            return
+        }
+        val senderPublicKey = publicKeyB64
+            ?: _state.value.user?.publicKey?.takeIf { it.isNotBlank() }
+        if (senderPublicKey.isNullOrBlank()) {
+            onComplete(Result.failure(IllegalStateException("Unlock your encryption key before forwarding messages.")))
+            return
+        }
+        if (message.decryptionError) {
+            onComplete(Result.failure(IllegalStateException("This message could not be decrypted and cannot be forwarded.")))
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                val recipientPublicKey = api.publicKey(targetUserId)
+                val forwardedPayload = JSONObject().put("text", message.text)
+                val forwardedAttachments = JSONArray()
+                message.attachments.forEach { attachment ->
+                    val item = JSONObject()
+                        .put("mediaType", attachment.mediaType)
+                        .put("mediaUrl", attachment.url)
+                        .put("fileName", attachment.name)
+                    if (!attachment.mediaKeyB64.isNullOrBlank() && !attachment.mediaIvB64.isNullOrBlank()) {
+                        item.put(
+                            "mediaEncryption",
+                            JSONObject()
+                                .put("version", 1)
+                                .put("algorithm", "AES-256-GCM")
+                                .put("key", attachment.mediaKeyB64)
+                                .put("iv", attachment.mediaIvB64),
+                        )
+                    }
+                    forwardedAttachments.put(item)
+                }
+                if (forwardedAttachments.length() > 0) {
+                    forwardedPayload.put("attachments", forwardedAttachments)
+                }
+                val roomId = crypto.canonicalDirectRoomId(senderId, targetUserId)
+                val encrypted = crypto.encryptDirectMessage(
+                    forwardedPayload.toString(),
+                    senderPublicKey,
+                    recipientPublicKey,
+                )
+                api.sendMessage(roomId, encrypted)
+                onComplete(Result.success(Unit))
+                try {
+                    reloadWorkspace()
+                } catch (error: Exception) {
+                    publishError(error)
+                }
+            } catch (error: Exception) {
+                onComplete(Result.failure(error))
             }
         }
     }
@@ -2247,6 +2970,7 @@ private fun generateAccountRecoveryKey(): String {
         }
         consumePendingNotification()
         loadPrivacySettings()
+        loadFavoriteGifs()
         if (keysReady) connectRealtime()
     }
 
@@ -2256,9 +2980,21 @@ private fun generateAccountRecoveryKey(): String {
         mapBootstrap(snapshot)
         _state.update { it.copy(user = snapshot.me.toSpaceUser(), isAuthenticated = true) }
         consumePendingNotification()
+        loadFavoriteGifs()
         _state.value.selectedSpaceId?.let { id ->
             val selected = _state.value.spaces.firstOrNull { it.id == id }
             if (selected != null) selectSpace(selected)
+        }
+    }
+
+    private fun loadFavoriteGifs() {
+        viewModelScope.launch {
+            try {
+                val favoriteGifs = api.favoriteGifs()
+                _state.update { it.copy(favoriteGifs = favoriteGifs) }
+            } catch (error: Exception) {
+                publishError(error)
+            }
         }
     }
 
@@ -2280,7 +3016,11 @@ private fun generateAccountRecoveryKey(): String {
         val conversations = conversationRows.mapNotNull { row ->
             row.toJsonObject().toConversation(currentUserId, onlineIds)
         }
-        val friends = snapshot.friends.map { it.toJsonObject().toSpaceUser() }
+        val friends = snapshot.friends.map { friend ->
+            friend.toJsonObject().toSpaceUser().let { user ->
+                user.copy(nickname = snapshot.me.friendNicknames[user.id])
+            }
+        }
         val pendingFriendRequests = snapshot.pendingRequests.map { it.toJsonObject().toSpaceUser() }
         val messageRequests = snapshot.messageRequests.mapNotNull { item ->
             val json = item.toJsonObject()
@@ -2317,6 +3057,9 @@ private fun generateAccountRecoveryKey(): String {
         val notifications = snapshot.notifications.mapIndexed { index, row ->
             row.toJsonObject().toNotification(index)
         }
+        val activityUsers = snapshot.activityUsers.mapNotNull { row ->
+            row.toJsonObject().toSpaceUser().takeIf { it.id.isNotBlank() && it.note != null }
+        }
         val customEmojis = snapshot.availableAssets.toJsonObject()
             .optJSONArray("emojis")
             ?.let { emojis ->
@@ -2344,6 +3087,7 @@ private fun generateAccountRecoveryKey(): String {
                 spaces = spaces,
                 conversations = conversations,
                 friends = friends,
+                activityUsers = activityUsers,
                 pendingFriendRequests = pendingFriendRequests,
                 messageRequests = messageRequests,
                 savedMessages = savedMessages,
@@ -2454,6 +3198,20 @@ private fun generateAccountRecoveryKey(): String {
         }
         subscriptions += client.onMessageEvent("message:reacted") {
             refreshMessages()
+        }
+        subscriptions += client.onSpaceEvent("space:member-added") { event ->
+            val spaceId = event.payload.optString("spaceId")
+            if (spaceId == _state.value.selectedSpaceId && _state.value.spaceSettings?.shareHistoryWithNewMembers == true) {
+                viewModelScope.launch {
+                    try {
+                        val details = api.spaceDetails(spaceId).toJsonObject()
+                        selectedSpaceDetails = details
+                        shareEncryptedSpaceHistory(spaceId, details)
+                    } catch (error: Exception) {
+                        publishError(error)
+                    }
+                }
+            }
         }
         subscriptions += client.onNotification { event ->
             val notification = ApiObject(event.payload.toString()).toNotification(0)
@@ -3500,7 +4258,23 @@ private fun generateAccountRecoveryKey(): String {
             val category = categories.optJSONObject(index) ?: return@mapNotNull null
             val id = category.optString("id").ifBlank { category.optString("_id") }
             if (id.isBlank()) return@mapNotNull null
-            SpaceCategorySummary(id, category.optString("name").ifBlank { "Category" })
+            val overwrites = category.optJSONArray("permissionOverwrites")?.let { values ->
+                (0 until values.length()).mapNotNull { overwriteIndex ->
+                    val overwrite = values.optJSONObject(overwriteIndex) ?: return@mapNotNull null
+                    val roleId = overwrite.optString("roleId")
+                    if (roleId.isBlank()) return@mapNotNull null
+                    ChannelPermissionOverwriteSummary(
+                        roleId = roleId,
+                        allow = overwrite.optInt("allow"),
+                        deny = overwrite.optInt("deny"),
+                    )
+                }
+            }.orEmpty()
+            SpaceCategorySummary(
+                id = id,
+                name = category.optString("name").ifBlank { "Category" },
+                permissionOverwrites = overwrites,
+            )
         }
     }
 
@@ -3508,6 +4282,160 @@ private fun generateAccountRecoveryKey(): String {
         val members = space.optJSONArray("members") ?: return emptyList()
         return (0 until members.length()).mapNotNull { index ->
             members.optJSONObject(index)?.toSpaceUser()
+        }
+    }
+
+    private fun parseSpaceSettings(space: JSONObject): SpaceSettingsSummary =
+        SpaceSettingsSummary(
+            name = space.optString("name").ifBlank { "Space" },
+            description = space.optString("description"),
+            iconUrl = space.optString("icon"),
+            bannerUrl = space.optString("banner"),
+            isPublic = space.optBoolean("isPublic"),
+            verificationLevel = space.optString("verificationLevel").ifBlank { "none" },
+            defaultNotifications = space.optString("defaultNotifications").ifBlank { "all" },
+            explicitContentFilter = space.optString("explicitContentFilter").ifBlank { "disabled" },
+            widgetEnabled = space.optBoolean("widgetEnabled"),
+            widgetChannelId = space.optString("widgetChannelId"),
+            shareHistoryWithNewMembers = space.optBoolean("shareHistoryWithNewMembers"),
+            welcomeChannelId = space.optString("welcomeChannelId"),
+            welcomeMessageTemplate = space.optString("welcomeMessageTemplate"),
+            autoRoleId = space.optString("autoRoleId"),
+            systemChannelId = space.optString("systemChannelId"),
+            rulesChannelId = space.optString("rulesChannelId"),
+        )
+
+    private fun parseSpaceAssets(space: JSONObject): List<SpaceAssetSummary> =
+        listOf("emojis", "stickers").flatMap { kind ->
+            val assets = space.optJSONArray(kind) ?: return@flatMap emptyList()
+            (0 until assets.length()).mapNotNull { index ->
+                val asset = assets.optJSONObject(index) ?: return@mapNotNull null
+                val id = asset.optString("id")
+                val url = asset.optString("url")
+                if (id.isBlank() || url.isBlank()) return@mapNotNull null
+                SpaceAssetSummary(
+                    id = id,
+                    name = asset.optString("name", kind.removeSuffix("s")),
+                    url = url,
+                    kind = kind,
+                    animated = asset.optBoolean("animated"),
+                    associatedEmoji = asset.optString("associatedEmoji"),
+                )
+            }
+        }
+
+    private suspend fun shareEncryptedSpaceHistory(spaceId: String, space: JSONObject) {
+        val sourceUserId = _state.value.user?.id
+            ?: throw IllegalStateException("Sign in again before sharing Space history.")
+        val sourcePrivateKey = privateKeyB64
+            ?: throw IllegalStateException("Unlock your encryption key before sharing Space history.")
+        val members = space.optJSONArray("members") ?: return
+        val channels = space.optJSONArray("channels") ?: return
+        val packets = mutableListOf<MessageKeyPacket>()
+
+        suspend fun flushPackets(targetUserId: String) {
+            if (packets.isEmpty()) return
+            api.shareSpaceHistoryKeys(spaceId, targetUserId, packets.toList())
+            packets.clear()
+        }
+
+        suspend fun shareRoomHistory(
+            roomId: String,
+            joinedAt: Long,
+            targetUserId: String,
+            targetPublicKey: String,
+        ) {
+            val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+            var before = dateFormat.format(Date(joinedAt))
+            var hasMore = true
+            while (hasMore) {
+                val page = api.messages(roomId, before = before, limit = 100)
+                for (message in page) {
+                    val messageId = message.id?.takeIf { it.isNotBlank() } ?: continue
+                    val timestamp = message.timestamp?.takeIf { it.isNotBlank() } ?: continue
+                    if (message.senderId == "system" || parseTimestamp(timestamp) >= joinedAt) continue
+                    val envelope = try {
+                        JSONObject(message.content)
+                    } catch (_: org.json.JSONException) {
+                        continue
+                    }
+                    if (envelope.optInt("v") != 3) continue
+                    val keys = envelope.optJSONObject("keys") ?: continue
+                    if (!keys.has(sourceUserId) || keys.has(targetUserId)) continue
+                    val wrappedKey = withContext(Dispatchers.Default) {
+                        crypto.rewrapGroupMessageKeyForRecipient(
+                            message.content,
+                            sourcePrivateKey,
+                            sourceUserId,
+                            targetPublicKey,
+                        )
+                    } ?: continue
+                    packets += MessageKeyPacket(messageId, wrappedKey)
+                    if (packets.size == 100) flushPackets(targetUserId)
+                }
+                if (page.size < 100) {
+                    hasMore = false
+                } else {
+                    val oldest = page.lastOrNull()?.timestamp?.let(::parseTimestamp)
+                    val cursor = oldest?.minus(1)
+                    if (cursor == null || cursor >= parseTimestamp(before)) {
+                        hasMore = false
+                    } else {
+                        before = dateFormat.format(Date(cursor))
+                    }
+                }
+            }
+        }
+
+        var skippedMembersWithoutKeys = 0
+        for (index in 0 until members.length()) {
+            val target = members.optJSONObject(index) ?: continue
+            val targetUserId = target.optString("userId")
+            val joinedAtText = target.optString("joinedAt")
+            if (targetUserId.isBlank() || targetUserId == sourceUserId || joinedAtText.isBlank()) continue
+            val joinedAt = parseTimestamp(joinedAtText)
+            if (joinedAt <= 0L) continue
+            val attemptKey = "$spaceId:$targetUserId:$joinedAt"
+            if (attemptKey in historyShareAttempts || !historyShareInFlight.add(attemptKey)) continue
+            try {
+                val targetPublicKey = target.optString("publicKey")
+                if (targetPublicKey.isBlank()) {
+                    skippedMembersWithoutKeys += 1
+                    continue
+                }
+                for (channelIndex in 0 until channels.length()) {
+                    val channel = channels.optJSONObject(channelIndex) ?: continue
+                    val channelId = channel.optString("id").ifBlank { channel.optString("_id") }
+                    if (channelId.isBlank() || channel.optString("type").equals("voice", true)) continue
+                    val channelRoom = "space:$spaceId:$channelId"
+                    shareRoomHistory(channelRoom, joinedAt, targetUserId, targetPublicKey)
+                    val threads = api.channelThreads(spaceId, channelId, includeArchived = true)
+                    for (threadItem in threads) {
+                        val thread = threadItem.toJsonObject()
+                        val threadId = thread.optString("id").ifBlank { thread.optString("_id") }
+                        if (threadId.isBlank()) continue
+                        val privateThread = thread.optBoolean("private")
+                        val threadMembers = thread.optJSONArray("memberIds")?.let { ids ->
+                            (0 until ids.length()).mapNotNull { ids.optString(it).takeIf(String::isNotBlank) }.toSet()
+                        }.orEmpty()
+                        if (privateThread && thread.optString("createdBy") != targetUserId && targetUserId !in threadMembers) continue
+                        shareRoomHistory("$channelRoom:$threadId", joinedAt, targetUserId, targetPublicKey)
+                    }
+                }
+                flushPackets(targetUserId)
+                historyShareAttempts.add(attemptKey)
+            } finally {
+                historyShareInFlight.remove(attemptKey)
+            }
+        }
+        if (skippedMembersWithoutKeys > 0) {
+            publishError(
+                IllegalStateException(
+                    "Encrypted history was not shared with $skippedMembersWithoutKeys member(s) who haven't set up an encryption key.",
+                ),
+            )
         }
     }
 
@@ -3562,12 +4490,32 @@ private fun UserProfile.toSpaceUser(): SpaceUser =
         username = username,
         displayName = displayName,
         avatarUrl = avatar,
-        status = "active",
+        status = status,
         publicKey = publicKey,
         bannerUrl = banner,
         bio = bio,
         email = email,
         hasCompletedOnboarding = hasCompletedOnboarding ?: true,
+        customActivity = customActivity,
+        pronouns = pronouns,
+        themeGradientColor1 = themeGradientColor1 ?: "#251435",
+        themeGradientColor2 = themeGradientColor2 ?: "#4b174f",
+        themeGradientAngle = themeGradientAngle,
+        note = if (noteText != null || noteEmoji != null || noteGif != null) {
+            AccountNote(
+                text = noteText.orEmpty(),
+                emoji = noteEmoji,
+                gif = noteGif,
+                expiresAt = noteExpiresAt,
+                duration = noteDuration ?: "1day",
+                customDurationMinutes = noteCustomDurationMinutes,
+                customEmojiName = noteCustomEmojiName,
+                customEmojiUrl = noteCustomEmojiUrl,
+                customEmojiJson = noteCustomEmojiJson,
+                songName = noteSongName,
+                songArtists = noteSongArtists,
+            )
+        } else null,
     )
 
 private fun ApiObject.toUiSpace(): SpaceSummary {
@@ -3576,6 +4524,7 @@ private fun ApiObject.toUiSpace(): SpaceSummary {
         id = json.optString("id").ifBlank { json.optString("_id") },
         name = json.optString("name").ifBlank { "Space" },
         iconUrl = json.optString("icon").takeIf { it.isNotBlank() },
+        bannerUrl = json.optString("banner").takeIf { it.isNotBlank() },
         ownerId = json.optString("ownerId").takeIf { it.isNotBlank() },
         unreadCount = json.optInt("unreadCount"),
         mentionCount = json.optInt("mentionCount"),
@@ -3661,6 +4610,7 @@ private fun ApiObject.toNotification(index: Int): NotificationSummary {
 
 private fun JSONObject.toSpaceUser(): SpaceUser {
     val id = optString("userId").ifBlank { optString("id").ifBlank { optString("_id") } }
+    val noteJson = optJSONObject("note")
     return SpaceUser(
         id = id,
         username = optString("username").ifBlank { id.ifBlank { "Space user" } },
@@ -3680,6 +4630,49 @@ private fun JSONObject.toSpaceUser(): SpaceUser {
             (0 until values.length()).mapNotNull { values.optString(it).takeIf(String::isNotBlank) }.toSet()
         }.orEmpty(),
         nickname = optString("nickname").takeIf(String::isNotBlank),
+        pronouns = optString("pronouns").takeIf(String::isNotBlank),
+        themeGradientColor1 = optJSONObject("themeGradient")?.optString("color1")?.takeIf(String::isNotBlank)
+            ?: "#251435",
+        themeGradientColor2 = optJSONObject("themeGradient")?.optString("color2")?.takeIf(String::isNotBlank)
+            ?: "#4b174f",
+        themeGradientAngle = optJSONObject("themeGradient")?.optInt("angle", 135) ?: 135,
+        note = noteJson?.let { note ->
+            AccountNote(
+                text = note.optString("text"),
+                emoji = note.optString("emoji").takeIf(String::isNotBlank),
+                gif = note.optString("gif").takeIf(String::isNotBlank),
+                expiresAt = note.optString("expiresAt").takeIf(String::isNotBlank),
+                duration = note.optString("duration").takeIf(String::isNotBlank) ?: "1day",
+                customDurationMinutes = if (note.has("customDurationMinutes")) note.optInt("customDurationMinutes") else null,
+                customEmojiName = note.optJSONObject("customEmoji")?.optString("name")?.takeIf(String::isNotBlank),
+                customEmojiUrl = note.optJSONObject("customEmoji")?.optString("url")?.takeIf(String::isNotBlank),
+                customEmojiJson = note.optJSONObject("customEmoji")?.toString(),
+                songName = note.optJSONObject("song")?.optString("name")?.takeIf(String::isNotBlank),
+                songArtists = note.optJSONObject("song")?.optJSONArray("artists")?.let { artists ->
+                    (0 until artists.length()).mapNotNull { artists.optJSONObject(it)?.optString("name")?.takeIf(String::isNotBlank) }
+                        .joinToString(", ")
+                        .takeIf(String::isNotBlank)
+                },
+                reactions = note.optJSONArray("reactions")?.let { reactions ->
+                    (0 until reactions.length()).mapNotNull { reactions.optJSONObject(it)?.toNoteReactionSummary() }
+                }.orEmpty(),
+                myReaction = note.optJSONObject("myReaction")?.toNoteReactionSummary(),
+            )
+        },
+    )
+}
+
+private fun JSONObject.toNoteReactionSummary(): NoteReactionSummary {
+    val customEmoji = optJSONObject("customEmoji")
+    return NoteReactionSummary(
+        userId = optString("userId"),
+        username = optString("username"),
+        displayName = optString("displayName").takeIf(String::isNotBlank),
+        avatarUrl = optString("avatar").takeIf(String::isNotBlank),
+        emoji = optString("emoji").takeIf(String::isNotBlank),
+        customEmojiName = customEmoji?.optString("name")?.takeIf(String::isNotBlank),
+        customEmojiUrl = customEmoji?.optString("url")?.takeIf(String::isNotBlank),
+        customEmojiAnimated = customEmoji?.optBoolean("animated") ?: false,
     )
 }
 

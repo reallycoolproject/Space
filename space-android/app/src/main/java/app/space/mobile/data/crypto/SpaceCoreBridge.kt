@@ -17,6 +17,7 @@ import uniffi.space_core.getCachedMessages as coreGetCachedMessages
 import uniffi.space_core.importEncryptedKeyBundle as coreImportEncryptedKeyBundle
 import uniffi.space_core.initLocalCache as coreInitLocalCache
 import uniffi.space_core.verifyKeypairMatch as coreVerifyKeypairMatch
+import uniffi.space_core.rewrapGroupMessageKeyForRecipient as coreRewrapGroupMessageKeyForRecipient
 
 data class EscrowBackup(
     val publicKeyB64: String,
@@ -69,6 +70,18 @@ class SpaceCoreBridge {
         privateKeyB64: String,
         currentUserId: String? = null
     ): String = coreDecryptMessage(envelope, privateKeyB64, currentUserId)
+
+    fun rewrapGroupMessageKeyForRecipient(
+        envelope: String,
+        sourcePrivateKeyB64: String,
+        sourceUserId: String,
+        targetPublicKeyB64: String,
+    ): String? = coreRewrapGroupMessageKeyForRecipient(
+        envelope,
+        sourcePrivateKeyB64,
+        sourceUserId,
+        targetPublicKeyB64,
+    )
 
     fun encryptPrivateKeyBackup(
         privateKeyB64: String,

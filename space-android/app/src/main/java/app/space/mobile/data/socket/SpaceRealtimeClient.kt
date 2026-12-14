@@ -128,6 +128,11 @@ class SpaceRealtimeClient(
         return onEvent(eventName, listener)
     }
 
+    fun onSpaceEvent(eventName: String, listener: (RealtimeEvent) -> Unit): AutoCloseable {
+        require(eventName.startsWith("space:")) { "Space events must use the space: namespace" }
+        return onEvent(eventName, listener)
+    }
+
     fun startCall(roomId: String, media: String = "audio", inviteUserIds: List<String> = emptyList()) =
         emit("call:start", JSONObject().put("roomId", roomId).put("media", media)
             .put("inviteUserIds", JSONArray(inviteUserIds)))

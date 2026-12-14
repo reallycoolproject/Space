@@ -5,16 +5,24 @@ import app.space.mobile.BuildConfig
 import app.space.mobile.data.security.AndroidCredentialStore
 import app.space.mobile.ui.ChannelPermissionOverwriteSummary
 import app.space.mobile.ui.ChannelSummary
+import app.space.mobile.ui.CustomSpaceEmojiSummary
+import app.space.mobile.ui.SpaceSettingsUpdate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Authenticator
 import okhttp3.HttpUrl
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.Route
+import okio.BufferedSink
+import okio.source
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -98,14 +106,141 @@ class SpaceApiClient(
         ) { Unit }
     }
 
-    suspend fun updateProfile(displayName: String, bio: String?, avatarUrl: String?, bannerUrl: String?) {
+    suspend fun updateProfile(
+        displayName: String,
+        bio: String?,
+        pronouns: String?,
+        gradientColor1: String,
+        gradientColor2: String,
+        gradientAngle: Int,
+        avatarUrl: String?,
+        bannerUrl: String?,
+    ) {
         request(
             "PATCH",
             "/api/auth/profile",
             JSONObject().put("displayName", displayName)
                 .putNullable("bio", bio)
+                .putNullable("pronouns", pronouns)
+                .put(
+                    "themeGradient",
+                    JSONObject()
+                        .put("color1", gradientColor1)
+                        .put("color2", gradientColor2)
+                        .put("angle", gradientAngle),
+                )
                 .putNullable("avatar", avatarUrl)
                 .putNullable("banner", bannerUrl)
+        ) { Unit }
+    }
+
+    suspend fun updatePresenceStatus(status: String) {
+        require(status in setOf("active", "inactive", "dnd", "offline"))
+        request("PATCH", "/api/auth/status", JSONObject().put("status", status)) { Unit }
+    }
+
+    suspend fun updateCustomActivity(activity: String) {
+        require(activity.length <= 100)
+        request(
+            "PATCH",
+            "/api/auth/activity",
+            JSONObject().put("customActivity", activity),
+        ) { Unit }
+    }
+
+    suspend fun updateMyNote(
+        text: String,
+        emoji: String,
+        gif: String,
+        duration: String,
+        customDurationMinutes: Int?,
+        customEmojiJson: String?,
+    ) {
+        require(duration in setOf("1hour", "4hours", "1day", "manual", "custom"))
+        request(
+            "POST",
+            "/api/auth/user/note",
+            JSONObject()
+                .put("text", text)
+                .put("emoji", emoji)
+                .put("gif", gif)
+                .put("duration", duration)
+                .apply {
+                    if (customDurationMinutes != null) put("customDurationMinutes", customDurationMinutes)
+                    customEmojiJson?.let { put("customEmoji", JSONObject(it)) }
+                },
+        ) { Unit }
+    }
+
+    suspend fun deleteMyNote() {
+        request("DELETE", "/api/auth/user/note") { Unit }
+    }
+
+    suspend fun deleteAccount() {
+        request("DELETE", "/api/auth/account") { Unit }
+    }
+
+    suspend fun supportTickets(userId: String): List<SupportTicket> =
+        request("GET", "/api/tickets/user/${pathSegment(userId)}") { root ->
+            val tickets = root.getJSONArray("tickets")
+            (0 until tickets.length()).map { index -> supportTicket(tickets.getJSONObject(index)) }
+        }
+
+    suspend fun createSupportTicket(
+        type: String,
+        subject: String,
+        description: String,
+        category: String,
+        attachments: List<TicketUploadPart>,
+    ): SupportTicket {
+        require(type in setOf("bug", "suggestion", "infrastructure", "csam", "other"))
+        require(category in setOf("major", "minor"))
+        require(subject.length <= 200 && description.length <= 10_000 && attachments.size <= 5)
+        val body = ticketMultipart(
+            mapOf(
+                "type" to type,
+                "subject" to subject,
+                "description" to description,
+                "category" to category,
+            ),
+            attachments,
+        )
+        return multipartRequest("/api/tickets", body) { root ->
+            supportTicket(root.getJSONObject("ticket"))
+        }
+    }
+
+    suspend fun replyToSupportTicket(
+        ticketId: String,
+        content: String,
+        attachments: List<TicketUploadPart>,
+    ): SupportTicket {
+        require(content.length <= 5_000 && attachments.size <= 5)
+        val body = ticketMultipart(mapOf("content" to content), attachments)
+        return multipartRequest("/api/tickets/${pathSegment(ticketId)}/replies", body) { root ->
+            supportTicket(root.getJSONObject("ticket"))
+        }
+    }
+
+    suspend fun reopenSupportTicket(ticketId: String): SupportTicket =
+        request("POST", "/api/tickets/${pathSegment(ticketId)}/reopen", JSONObject()) { root ->
+            supportTicket(root.getJSONObject("ticket"))
+        }
+
+    suspend fun removeFriend(friendUserId: String) {
+        request(
+            "POST",
+            "/api/auth/friends/remove",
+            JSONObject().put("friendUserId", friendUserId),
+        ) { Unit }
+    }
+
+    suspend fun setFriendNickname(friendUserId: String, nickname: String) {
+        require(nickname.length <= 64)
+        request(
+            "POST",
+            "/api/auth/friends/nickname",
+            JSONObject().put("friendUserId", friendUserId).put("nickname", nickname),
         ) { Unit }
     }
 
@@ -211,6 +346,25 @@ class SpaceApiClient(
 
     suspend fun searchGifs(query: String): List<ApiObject> =
         request("GET", "/api/gifs?q=${pathSegment(query)}") { objects(it, "gifs") }
+
+    suspend fun favoriteGifs(): Set<String> =
+        request("GET", "/api/auth/favorite-gifs") { root ->
+            val values = root.optJSONArray("favoriteGifs") ?: JSONArray()
+            (0 until values.length()).mapNotNull { values.optString(it).takeIf(String::isNotBlank) }.toSet()
+        }
+
+    suspend fun setFavoriteGif(url: String, favorite: Boolean): Set<String> {
+        require(url.isNotBlank())
+        val response = request(
+            if (favorite) "POST" else "DELETE",
+            "/api/auth/favorite-gifs",
+            JSONObject().put("url", url),
+        ) { root ->
+            val values = root.optJSONArray("favoriteGifs") ?: JSONArray()
+            (0 until values.length()).mapNotNull { values.optString(it).takeIf(String::isNotBlank) }.toSet()
+        }
+        return response
+    }
 
     suspend fun createGroup(name: String, memberIds: List<String>): ApiObject =
         request(
@@ -318,6 +472,28 @@ class SpaceApiClient(
         )
     }
 
+    suspend fun noteActivity(): List<ApiObject> =
+        request("GET", "/api/auth/notes/activity") { root ->
+            val users = root.getJSONArray("users")
+            (0 until users.length()).map { index -> ApiObject(users.getJSONObject(index).toString()) }
+        }
+
+    suspend fun reactToNote(userId: String, emoji: String, customEmoji: CustomSpaceEmojiSummary?) {
+        require(emoji.isNotBlank() || customEmoji != null)
+        val payload = JSONObject()
+        if (emoji.isNotBlank()) payload.put("emoji", emoji)
+        customEmoji?.let {
+            payload.put(
+                "customEmoji",
+                JSONObject()
+                    .put("name", it.name)
+                    .put("url", it.url)
+                    .put("animated", it.animated),
+            )
+        }
+        request("POST", "/api/auth/user/${pathSegment(userId)}/note/react", payload) { Unit }
+    }
+
     suspend fun spaces(): List<SpaceSummary> = request("GET", "/api/spaces/me") { root ->
         val spaces = root.getJSONArray("spaces")
         (0 until spaces.length()).map { index ->
@@ -377,6 +553,92 @@ class SpaceApiClient(
         request("GET", "/api/spaces/${pathSegment(spaceId)}") { root ->
             ApiObject(root.getJSONObject("space").toString())
         }
+
+    suspend fun updateSpaceSettings(spaceId: String, updates: SpaceSettingsUpdate): ApiObject {
+        val payload = JSONObject()
+        updates.name?.let { payload.put("name", it) }
+        updates.description?.let { payload.put("description", it) }
+        updates.isPublic?.let { payload.put("isPublic", it) }
+        updates.verificationLevel?.let { payload.put("verificationLevel", it) }
+        updates.defaultNotifications?.let { payload.put("defaultNotifications", it) }
+        updates.explicitContentFilter?.let { payload.put("explicitContentFilter", it) }
+        updates.widgetEnabled?.let { payload.put("widgetEnabled", it) }
+        updates.widgetChannelId?.let { payload.put("widgetChannelId", it) }
+        updates.shareHistoryWithNewMembers?.let { payload.put("shareHistoryWithNewMembers", it) }
+        updates.welcomeChannelId?.let { payload.put("welcomeChannelId", it) }
+        updates.welcomeMessageTemplate?.let { payload.put("welcomeMessageTemplate", it) }
+        updates.autoRoleId?.let { payload.put("autoRoleId", it) }
+        updates.systemChannelId?.let { payload.put("systemChannelId", it) }
+        updates.rulesChannelId?.let { payload.put("rulesChannelId", it) }
+        require(payload.length() > 0) { "Choose at least one Space setting to change." }
+        return request("PATCH", "/api/spaces/${pathSegment(spaceId)}", payload) { root ->
+            ApiObject(root.getJSONObject("space").toString())
+        }
+    }
+
+    suspend fun deleteSpace(spaceId: String) {
+        request("DELETE", "/api/spaces/${pathSegment(spaceId)}") { Unit }
+    }
+
+    suspend fun uploadSpaceAsset(
+        spaceId: String,
+        kind: String,
+        name: String,
+        associatedEmoji: String,
+        file: TicketUploadPart,
+    ): ApiObject {
+        require(kind in setOf("emojis", "stickers", "icon", "banner"))
+        val stream = file.openStream()
+            ?: throw IOException("Could not read the selected asset file.")
+        val fileBody = object : RequestBody() {
+            override fun contentType(): MediaType? = file.contentType.toMediaTypeOrNull()
+            override fun writeTo(sink: BufferedSink) {
+                stream.use { input -> sink.writeAll(input.source()) }
+            }
+        }
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("kind", kind)
+            .apply {
+                if (kind == "emojis" || kind == "stickers") addFormDataPart("name", name)
+                if (kind == "stickers") addFormDataPart("associatedEmoji", associatedEmoji)
+            }
+            .addFormDataPart("file", file.fileName, fileBody)
+            .build()
+        return multipartRequest("/api/spaces/${pathSegment(spaceId)}/assets/upload", body) {
+            ApiObject(it.toString())
+        }
+    }
+
+    suspend fun deleteSpaceAsset(spaceId: String, kind: String, assetId: String) {
+        require(kind == "emojis" || kind == "stickers")
+        request(
+            "DELETE",
+            "/api/spaces/${pathSegment(spaceId)}/assets/${pathSegment(kind)}/${pathSegment(assetId)}",
+        ) { Unit }
+    }
+
+    suspend fun setSpaceMemberNickname(spaceId: String, userId: String, nickname: String) {
+        require(nickname.length <= 32)
+        request(
+            "PATCH",
+            "/api/spaces/${pathSegment(spaceId)}/members/${pathSegment(userId)}/nickname",
+            JSONObject().put("nickname", nickname),
+        ) { Unit }
+    }
+
+    suspend fun shareSpaceHistoryKeys(spaceId: String, targetUserId: String, packets: List<MessageKeyPacket>) {
+        require(packets.size in 1..100)
+        val values = JSONArray()
+        packets.forEach { packet ->
+            values.put(JSONObject().put("messageId", packet.messageId).put("wrappedKey", packet.wrappedKey))
+        }
+        request(
+            "POST",
+            "/api/spaces/${pathSegment(spaceId)}/history/share-keys",
+            JSONObject().put("targetUserId", targetUserId).put("packets", values),
+        ) { Unit }
+    }
 
     suspend fun createSpaceChannel(spaceId: String, name: String, type: String, categoryId: String) {
         require(type in setOf("text", "voice", "announcement", "forum"))
@@ -442,6 +704,45 @@ class SpaceApiClient(
         ) { Unit }
     }
 
+    suspend fun updateSpaceCategory(
+        spaceId: String,
+        categoryId: String,
+        name: String,
+        overwrites: List<ChannelPermissionOverwriteSummary>,
+    ) {
+        val permissions = JSONArray()
+        overwrites.forEach { overwrite ->
+            permissions.put(
+                JSONObject()
+                    .put("roleId", overwrite.roleId)
+                    .put("allow", overwrite.allow)
+                    .put("deny", overwrite.deny),
+            )
+        }
+        request(
+            "PATCH",
+            "/api/spaces/${pathSegment(spaceId)}/categories/${pathSegment(categoryId)}",
+            JSONObject().put("name", name).put("permissionOverwrites", permissions),
+        ) { Unit }
+    }
+
+    suspend fun syncSpaceCategoryChannels(spaceId: String, categoryId: String) {
+        request(
+            "POST",
+            "/api/spaces/${pathSegment(spaceId)}/categories/${pathSegment(categoryId)}/sync-channels",
+            JSONObject(),
+        ) { Unit }
+    }
+
+    suspend fun transferSpaceOwnership(spaceId: String, userId: String) {
+        require(userId.isNotBlank())
+        request(
+            "POST",
+            "/api/spaces/${pathSegment(spaceId)}/transfer-ownership",
+            JSONObject().put("userId", userId),
+        ) { Unit }
+    }
+
     suspend fun createSpaceRole(spaceId: String, name: String, permissions: Int) {
         request(
             "POST",
@@ -473,6 +774,13 @@ class SpaceApiClient(
 
     suspend fun spaceInvites(spaceId: String): ApiObject =
         request("GET", "/api/spaces/${pathSegment(spaceId)}/invites") { ApiObject(it.toString()) }
+
+    suspend fun deleteSpaceInvite(spaceId: String, code: String) {
+        request(
+            "DELETE",
+            "/api/spaces/${pathSegment(spaceId)}/invites/${pathSegment(code)}",
+        ) { Unit }
+    }
 
     suspend fun createChannelInvite(spaceId: String, channelId: String): ApiObject =
         request(
@@ -731,6 +1039,18 @@ class SpaceApiClient(
         }
     }
 
+    suspend fun translateMessage(text: String, targetLang: String): MessageTranslation =
+        request(
+            "POST",
+            "/api/messages/translate",
+            JSONObject().put("text", text).put("targetLang", targetLang),
+        ) { response ->
+            MessageTranslation(
+                translatedText = response.getString("translatedText"),
+                detectedSourceLanguage = response.optString("detectedSourceLanguage").takeIf(String::isNotBlank),
+            )
+        }
+
     suspend fun sendMessage(
         roomId: String,
         encryptedContent: String,
@@ -871,6 +1191,76 @@ class SpaceApiClient(
         }
     }
 
+    private suspend fun <T> multipartRequest(
+        path: String,
+        body: MultipartBody,
+        decode: (JSONObject) -> T,
+    ): T = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url("$root$path").post(body).build()
+        try {
+            client.newCall(request).execute().use { response -> decodeResponse(response, decode) }
+        } catch (error: SpaceApiException) {
+            throw error
+        } catch (error: IOException) {
+            throw SpaceApiException.Transport(error.message ?: "connection unavailable", error)
+        } catch (error: Exception) {
+            throw SpaceApiException.InvalidResponse(error.message ?: "response could not be decoded", error)
+        }
+    }
+
+    private fun ticketMultipart(fields: Map<String, String>, attachments: List<TicketUploadPart>): MultipartBody {
+        val builder = MultipartBody.Builder().setType(MultipartBody.FORM)
+        fields.forEach { (name, value) -> builder.addFormDataPart(name, value) }
+        attachments.forEach { part ->
+            val safeName = part.fileName
+                .replace(Regex("[\\\\/\\r\\n\"]"), "_")
+                .take(150)
+                .ifBlank { "attachment" }
+            val mediaType = part.contentType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
+            val body = object : RequestBody() {
+                override fun contentType(): MediaType? = mediaType
+                override fun contentLength(): Long = -1
+                override fun writeTo(sink: BufferedSink) {
+                    val stream = part.openStream() ?: throw IOException("Could not read $safeName")
+                    stream.source().use { source -> sink.writeAll(source) }
+                }
+            }
+            builder.addFormDataPart("media", safeName, body)
+        }
+        return builder.build()
+    }
+
+    private fun supportTicket(ticket: JSONObject): SupportTicket {
+        val noteArray = ticket.optJSONArray("notes") ?: JSONArray()
+        val mediaArray = ticket.optJSONArray("mediaUrls") ?: JSONArray()
+        return SupportTicket(
+            id = ticket.optString("_id").ifBlank { ticket.optString("id") },
+            subject = ticket.optString("subject"),
+            description = ticket.optString("description"),
+            type = ticket.optString("type"),
+            category = ticket.optString("category"),
+            priority = ticket.optString("priority"),
+            status = ticket.optString("status"),
+            claimedBy = ticket.optString("claimedBy").takeIf(String::isNotBlank),
+            mediaUrls = (0 until mediaArray.length()).mapNotNull { mediaArray.optString(it).takeIf(String::isNotBlank) },
+            notes = (0 until noteArray.length()).mapNotNull { index ->
+                noteArray.optJSONObject(index)?.let { note ->
+                    val noteMedia = note.optJSONArray("mediaUrls") ?: JSONArray()
+                    SupportTicketNote(
+                        type = note.optString("type"),
+                        content = note.optString("content"),
+                        author = note.optString("author"),
+                        timestamp = note.optString("timestamp"),
+                        mediaUrls = (0 until noteMedia.length()).mapNotNull { noteMedia.optString(it).takeIf(String::isNotBlank) },
+                    )
+                }
+            },
+            createdAt = ticket.optString("createdAt"),
+            updatedAt = ticket.optString("updatedAt"),
+            inTrash = ticket.optBoolean("inTrash"),
+        )
+    }
+
     private fun <T> decodeResponse(response: Response, decode: (JSONObject) -> T): T {
         val raw = response.body()?.string().orEmpty()
         val parsed = try {
@@ -911,7 +1301,39 @@ class SpaceApiClient(
         keySalt = user.optNullableString("keySalt"),
         hasCompletedOnboarding = if (user.has("hasCompletedOnboarding")) user.optBoolean("hasCompletedOnboarding") else null,
         bio = user.optNullableString("bio"),
-        banner = user.optNullableString("banner")
+        banner = user.optNullableString("banner"),
+        status = user.optString("status").ifBlank { "active" },
+        customActivity = user.optNullableString("customActivity"),
+        pronouns = user.optNullableString("pronouns"),
+        themeGradientColor1 = user.optJSONObject("themeGradient")?.optNullableString("color1"),
+        themeGradientColor2 = user.optJSONObject("themeGradient")?.optNullableString("color2"),
+        themeGradientAngle = user.optJSONObject("themeGradient")?.optInt("angle", 135) ?: 135,
+        noteText = user.optJSONObject("note")?.optNullableString("text"),
+        noteEmoji = user.optJSONObject("note")?.optNullableString("emoji"),
+        noteGif = user.optJSONObject("note")?.optNullableString("gif"),
+        noteExpiresAt = user.optJSONObject("note")?.optNullableString("expiresAt"),
+        noteDuration = user.optJSONObject("note")?.optNullableString("duration"),
+        noteCustomDurationMinutes = user.optJSONObject("note")
+            ?.takeIf { it.has("customDurationMinutes") && !it.isNull("customDurationMinutes") }
+            ?.optInt("customDurationMinutes"),
+        noteCustomEmojiName = user.optJSONObject("note")?.optJSONObject("customEmoji")?.optNullableString("name"),
+        noteCustomEmojiUrl = user.optJSONObject("note")?.optJSONObject("customEmoji")?.optNullableString("url"),
+        noteCustomEmojiJson = user.optJSONObject("note")?.optJSONObject("customEmoji")?.toString(),
+        noteSongName = user.optJSONObject("note")?.optJSONObject("song")?.optNullableString("name"),
+        noteSongArtists = user.optJSONObject("note")?.optJSONObject("song")?.optJSONArray("artists")?.let { artists ->
+            (0 until artists.length()).mapNotNull { artists.optJSONObject(it)?.optNullableString("name") }
+                .filter(String::isNotBlank)
+                .joinToString(", ")
+                .takeIf(String::isNotBlank)
+        },
+        friendNicknames = user.optJSONArray("nicknames")?.let { values ->
+            (0 until values.length()).mapNotNull { index ->
+                val nickname = values.optJSONObject(index) ?: return@mapNotNull null
+                val userId = nickname.optString("userId")
+                val name = nickname.optString("nickname")
+                if (userId.isBlank() || name.isBlank()) null else userId to name
+            }.toMap()
+        }.orEmpty(),
     )
 
     private fun chatMessage(message: JSONObject, fallbackRoomId: String) = ChatMessage(

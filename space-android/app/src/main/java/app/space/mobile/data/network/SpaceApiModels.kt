@@ -1,6 +1,7 @@
 package app.space.mobile.data.network
 
 import org.json.JSONObject
+import java.io.InputStream
 
 data class UserProfile(
     val userId: String,
@@ -14,6 +15,24 @@ data class UserProfile(
     val hasCompletedOnboarding: Boolean?,
     val bio: String? = null,
     val banner: String? = null,
+    val status: String = "active",
+    val customActivity: String? = null,
+    val friendNicknames: Map<String, String> = emptyMap(),
+    val pronouns: String? = null,
+    val themeGradientColor1: String? = null,
+    val themeGradientColor2: String? = null,
+    val themeGradientAngle: Int = 135,
+    val noteText: String? = null,
+    val noteEmoji: String? = null,
+    val noteGif: String? = null,
+    val noteExpiresAt: String? = null,
+    val noteDuration: String? = null,
+    val noteCustomDurationMinutes: Int? = null,
+    val noteCustomEmojiName: String? = null,
+    val noteCustomEmojiUrl: String? = null,
+    val noteCustomEmojiJson: String? = null,
+    val noteSongName: String? = null,
+    val noteSongArtists: String? = null,
 )
 
 data class AuthenticationResult(val user: UserProfile)
@@ -75,6 +94,46 @@ data class RecoveryResetChallenge(
 )
 
 data class UploadedFile(val url: String)
+
+data class SupportTicketNote(
+    val type: String,
+    val content: String,
+    val author: String,
+    val timestamp: String,
+    val mediaUrls: List<String>,
+)
+
+data class SupportTicket(
+    val id: String,
+    val subject: String,
+    val description: String,
+    val type: String,
+    val category: String,
+    val priority: String,
+    val status: String,
+    val claimedBy: String?,
+    val mediaUrls: List<String>,
+    val notes: List<SupportTicketNote>,
+    val createdAt: String,
+    val updatedAt: String,
+    val inTrash: Boolean,
+)
+
+data class TicketUploadPart(
+    val fileName: String,
+    val contentType: String,
+    val openStream: () -> InputStream?,
+)
+
+data class MessageKeyPacket(
+    val messageId: String,
+    val wrappedKey: String,
+)
+
+data class MessageTranslation(
+    val translatedText: String,
+    val detectedSourceLanguage: String?,
+)
 
 sealed class SpaceApiException(message: String, cause: Throwable? = null) : Exception(message, cause) {
     data class Http(val status: Int, val serverMessage: String, val responseBody: String) :

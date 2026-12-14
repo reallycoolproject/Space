@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -44,6 +46,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -125,6 +129,7 @@ import app.space.mobile.ui.MessageSummary
 import app.space.mobile.ui.ReactionSummary
 import app.space.mobile.ui.SpaceUiState
 import app.space.mobile.ui.SpaceThreadSummary
+import app.space.mobile.ui.SpaceUser
 import app.space.mobile.ui.components.EmojiPickerSheet
 import app.space.mobile.ui.components.VoiceRecorderController
 import app.space.mobile.ui.theme.SpacePalette
@@ -137,13 +142,17 @@ fun ChatScreen(
     onOpenChannelDrawer: () -> Unit,
     onOpenMembers: () -> Unit,
     onStartCall: (String) -> Unit,
-    onSend: (text: String, attachment: Uri?, gifUrl: String?) -> Unit,
+    onSend: (text: String, attachments: List<Uri>, gifUrl: String?) -> Unit,
     onSearchGifs: (String, (List<GifSummary>, String?) -> Unit) -> Unit,
+    onToggleFavoriteGif: (String) -> Unit,
     onVoiceSend: (uri: Uri, durationMs: Long, waveform: List<Int>) -> Unit,
     onReply: (MessageSummary?) -> Unit,
     onReact: (MessageSummary, String) -> Unit,
     onEdit: (MessageSummary, String) -> Unit,
     onDelete: (MessageSummary) -> Unit,
+    onTranslateMessage: (MessageSummary) -> Unit,
+    onClearTranslation: () -> Unit,
+    onForwardMessage: (MessageSummary, String, (Result<Unit>) -> Unit) -> Unit,
     onToggleSavedMessage: (MessageSummary) -> Unit,
     onToggleChannelPin: (MessageSummary) -> Unit,
     onOpenThread: (SpaceThreadSummary) -> Unit,
@@ -161,6 +170,7 @@ fun ChatScreen(
     onUpdateGroupRole: (String, String, String) -> Unit,
     onSetGroupNickname: (String, String, String) -> Unit,
     onLeaveGroup: (String) -> Unit,
+    onClearPendingMessageDraft: () -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -180,8 +190,14 @@ fun ChatScreen(
         selectedChannel?.kind?.equals("forum", ignoreCase = true) != true
     val listState = rememberLazyListState()
     var draft by remember(state.selectedRoomId) { mutableStateOf("") }
-    var attachment by remember { mutableStateOf<Uri?>(null) }
+    var attachments by remember(state.selectedRoomId) { mutableStateOf<List<Uri>>(emptyList()) }
+    var attachmentWarning by remember(state.selectedRoomId) { mutableStateOf<String?>(null) }
     var selectedForActions by remember { mutableStateOf<MessageSummary?>(null) }
+    var translationPrompt by remember { mutableStateOf<MessageSummary?>(null) }
+    var forwardMessage by remember { mutableStateOf<MessageSummary?>(null) }
+    var forwardSearch by remember(forwardMessage?.id) { mutableStateOf("") }
+    var forwardingUserId by remember { mutableStateOf<String?>(null) }
+    var forwardError by remember { mutableStateOf<String?>(null) }
     var showThreadList by remember { mutableStateOf(false) }
     var pendingThreadDelete by remember { mutableStateOf<SpaceThreadSummary?>(null) }
     var showGroupManagement by remember { mutableStateOf(false) }
@@ -199,8 +215,14 @@ fun ChatScreen(
     var waveformSamples by remember { mutableStateOf<List<Int>>(emptyList()) }
     var recorderError by remember { mutableStateOf<String?>(null) }
     val recorder = remember(context) { VoiceRecorderController(context) }
-    val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        attachment = uri
+    val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked ->
+        val combined = (attachments + picked).distinct()
+        if (combined.size > 5) {
+            attachmentWarning = "A message can include up to five files."
+        } else {
+            attachments = combined
+            attachmentWarning = null
+        }
     }
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
@@ -227,6 +249,12 @@ fun ChatScreen(
     }
     LaunchedEffect(state.messages.size, state.selectedRoomId) {
         if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.lastIndex)
+    }
+    LaunchedEffect(state.pendingMessageDraft, state.selectedRoomId) {
+        state.pendingMessageDraft?.let { pending ->
+            draft = pending
+            onClearPendingMessageDraft()
+        }
     }
 
     Column(
@@ -373,15 +401,19 @@ fun ChatScreen(
             }
             Composer(
                 draft = draft,
-                attachment = attachment,
+                attachments = attachments,
+                attachmentWarning = attachmentWarning,
                 isSending = state.isSending,
                 editing = messageBeingEdited != null,
                 onDraftChange = {
                     draft = it
                     onTyping(it.isNotBlank())
                 },
-                onAttach = { attachmentPicker.launch("*/*") },
-                onRemoveAttachment = { attachment = null },
+                onAttach = { attachmentPicker.launch(arrayOf("*/*")) },
+                onRemoveAttachment = { uri ->
+                    attachments = attachments - uri
+                    attachmentWarning = null
+                },
                 onEmoji = { showEmojiPicker = true },
                 onGif = { showGifPicker = true },
                 onVoice = {
@@ -392,11 +424,12 @@ fun ChatScreen(
                     if (edit != null) {
                         onEdit(edit, draft)
                         messageBeingEdited = null
-                    } else if (draft.isNotBlank() || attachment != null) {
-                        onSend(draft.trim(), attachment, null)
+                    } else if (draft.isNotBlank() || attachments.isNotEmpty()) {
+                        onSend(draft.trim(), attachments, null)
                     }
                     draft = ""
-                    attachment = null
+                    attachments = emptyList()
+                    attachmentWarning = null
                     onTyping(false)
                 },
                 onCancelEdit = {
@@ -423,6 +456,19 @@ fun ChatScreen(
                 ActionRow("Copy", "▢") {
                     clipboard.setText(AnnotatedString(message.text))
                     selectedForActions = null
+                }
+                if (message.text.isNotBlank()) {
+                    ActionRow("Translate message", "文") {
+                        translationPrompt = message
+                        selectedForActions = null
+                    }
+                }
+                if (!message.decryptionError && (message.text.isNotBlank() || message.attachments.isNotEmpty())) {
+                    ActionRow("Forward message", "➦") {
+                        forwardMessage = message
+                        forwardError = null
+                        selectedForActions = null
+                    }
                 }
                 if (message.senderId == state.user?.id) {
                     ActionRow("Edit", "✎") {
@@ -454,6 +500,125 @@ fun ChatScreen(
                     }
                 }
                 Spacer(Modifier.height(20.dp))
+            }
+        }
+    }
+    translationPrompt?.let { message ->
+        AlertDialog(
+            onDismissRequest = { translationPrompt = null },
+            title = { Text("Translate message?") },
+            text = {
+                Text(
+                    "Translation sends the decrypted message text to the Space server and third-party translation services. Continue only if you’re comfortable sharing this message.",
+                    color = SpacePalette.secondary,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        translationPrompt = null
+                        onTranslateMessage(message)
+                    },
+                ) { Text("Translate") }
+            },
+            dismissButton = { TextButton(onClick = { translationPrompt = null }) { Text("Cancel") } },
+            containerColor = SpacePalette.panel,
+        )
+    }
+    if (translationPrompt == null && state.translationMessageId != null) {
+        AlertDialog(
+            onDismissRequest = onClearTranslation,
+            title = { Text("Message translation") },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (state.translationLoading) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = SpacePalette.accent)
+                            Text("Translating…", color = SpacePalette.secondary)
+                        }
+                    }
+                    state.translationError?.let { error ->
+                        Text(error, color = SpacePalette.danger, fontSize = 13.sp)
+                    }
+                    state.translatedText?.let { translated ->
+                        state.translationSourceLanguage?.let { language ->
+                            Text("Detected language: $language", color = SpacePalette.secondary, fontSize = 11.sp)
+                        }
+                        Text(translated, color = SpacePalette.text, fontSize = 14.sp)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = onClearTranslation) { Text("Done") } },
+            containerColor = SpacePalette.panel,
+        )
+    }
+    forwardMessage?.let { message ->
+        ModalBottomSheet(
+            onDismissRequest = {
+                if (forwardingUserId == null) {
+                    forwardMessage = null
+                    forwardError = null
+                }
+            },
+            containerColor = SpacePalette.panel,
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Forward message", color = SpacePalette.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                OutlinedTextField(
+                    value = forwardSearch,
+                    onValueChange = { forwardSearch = it },
+                    label = { Text("Search friends") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                forwardError?.let { Text(it, color = SpacePalette.danger, fontSize = 12.sp) }
+                val matchingFriends = state.friends.filter { friend ->
+                    friend.id != state.user?.id &&
+                        (friend.username.contains(forwardSearch, ignoreCase = true) ||
+                            friend.displayName.orEmpty().contains(forwardSearch, ignoreCase = true))
+                }
+                if (matchingFriends.isEmpty()) {
+                    Text("No matching friends.", color = SpacePalette.secondary, fontSize = 13.sp)
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                        items(matchingFriends, key = { it.id }) { friend ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable(enabled = forwardingUserId == null) {
+                                    forwardingUserId = friend.id
+                                    forwardError = null
+                                    onForwardMessage(message, friend.id) { result ->
+                                        result.onSuccess {
+                                            forwardMessage = null
+                                            forwardError = null
+                                        }.onFailure { error ->
+                                            forwardError = error.message ?: "Could not forward this message."
+                                        }
+                                        forwardingUserId = null
+                                    }
+                                }.padding(vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(friend.displayName ?: friend.username, color = SpacePalette.text, fontSize = 13.sp)
+                                    Text("@${friend.username}", color = SpacePalette.secondary, fontSize = 11.sp)
+                                }
+                                if (forwardingUserId == friend.id) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = SpacePalette.accent)
+                                } else {
+                                    Text("Send", color = SpacePalette.accentBright, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
             }
         }
     }
@@ -615,9 +780,11 @@ fun ChatScreen(
     if (showGifPicker) {
         GifPickerSheet(
             onSearch = onSearchGifs,
+            favoriteGifUrls = state.favoriteGifs,
+            onToggleFavorite = onToggleFavoriteGif,
             onDismiss = { showGifPicker = false },
             onSelect = { gif ->
-                onSend("", null, gif)
+                onSend("", emptyList(), gif)
                 showGifPicker = false
             },
         )
@@ -1089,12 +1256,13 @@ private fun Avatar(url: String?, name: String, size: androidx.compose.ui.unit.Dp
 @Composable
 private fun Composer(
     draft: String,
-    attachment: Uri?,
+    attachments: List<Uri>,
+    attachmentWarning: String?,
     isSending: Boolean,
     editing: Boolean,
     onDraftChange: (String) -> Unit,
     onAttach: () -> Unit,
-    onRemoveAttachment: () -> Unit,
+    onRemoveAttachment: (Uri) -> Unit,
     onEmoji: () -> Unit,
     onGif: () -> Unit,
     onVoice: () -> Unit,
@@ -1113,16 +1281,24 @@ private fun Composer(
                 IconButton(onClick = onCancelEdit, modifier = Modifier.size(30.dp)) { Icon(Icons.Rounded.Close, "Cancel edit", tint = SpacePalette.secondary) }
             }
         }
-        if (attachment != null) {
+        attachments.forEach { attachment ->
             Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp).background(SpacePalette.raised, RoundedCornerShape(9.dp)).padding(8.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp).background(SpacePalette.raised, RoundedCornerShape(9.dp)).padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Rounded.AttachFile, null, tint = SpacePalette.accentBright, modifier = Modifier.size(16.dp))
-                Text(attachment.lastPathSegment ?: "Attachment selected", color = SpacePalette.text, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                IconButton(onClick = onRemoveAttachment, modifier = Modifier.size(28.dp)) { Icon(Icons.Rounded.Close, "Remove attachment", tint = SpacePalette.secondary) }
+                Text(
+                    attachment.lastPathSegment?.substringAfterLast('/') ?: "Attachment selected",
+                    color = SpacePalette.text,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = { onRemoveAttachment(attachment) }, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.Close, "Remove attachment", tint = SpacePalette.secondary)
+                }
             }
         }
+        attachmentWarning?.let { Text(it, color = SpacePalette.warning, fontSize = 11.sp) }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1145,7 +1321,7 @@ private fun Composer(
             }
             IconButton(onClick = onGif, modifier = Modifier.size(34.dp)) { Icon(Icons.Rounded.GifBox, "Choose GIF", tint = SpacePalette.accentBright, modifier = Modifier.size(21.dp)) }
             IconButton(onClick = onEmoji, modifier = Modifier.size(34.dp)) { Icon(Icons.Rounded.EmojiEmotions, "Choose emoji", tint = SpacePalette.secondary, modifier = Modifier.size(20.dp)) }
-            if (draft.isBlank() && attachment == null) {
+            if (draft.isBlank() && attachments.isEmpty()) {
                 IconButton(onClick = onVoice, modifier = Modifier.size(38.dp)) { Icon(Icons.Rounded.Mic, "Record voice message", tint = SpacePalette.secondary) }
             } else {
                 IconButton(onClick = onSend, enabled = !isSending, modifier = Modifier.size(38.dp)) {
@@ -1218,11 +1394,14 @@ private fun ActionRow(label: String, symbol: String, color: Color = SpacePalette
 @Composable
 private fun GifPickerSheet(
     onSearch: (String, (List<GifSummary>, String?) -> Unit) -> Unit,
+    favoriteGifUrls: Set<String>,
+    onToggleFavorite: (String) -> Unit,
     onDismiss: () -> Unit,
     onSelect: (String) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<GifSummary>>(emptyList()) }
+    var activeCategory by remember { mutableStateOf("Trending") }
     var loading by remember { mutableStateOf(false) }
     var gifError by remember { mutableStateOf<String?>(null) }
     var searchRequestId by remember { mutableIntStateOf(0) }
@@ -1245,13 +1424,24 @@ private fun GifPickerSheet(
     }
 
     LaunchedEffect(Unit) { search("") }
+    LaunchedEffect(favoriteGifUrls, activeCategory) {
+        if (activeCategory == "Favorites") {
+            results = favoriteGifUrls.map { url ->
+                GifSummary(title = "Favorite GIF", url = url, preview = url)
+            }
+        }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpacePalette.panel) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
             Text("GIFs", color = SpacePalette.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = query,
-                    onValueChange = { query = it; search(it) },
+                    onValueChange = {
+                        query = it
+                        activeCategory = "Search"
+                        search(it)
+                    },
                     placeholder = { Text("Search GIFs") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
@@ -1267,17 +1457,24 @@ private fun GifPickerSheet(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 6.dp),
             ) {
-                items(listOf("Trending", "Anime", "Reaction", "Space", "Pets")) { category ->
+                items(listOf("Trending", "Favorites", "Anime", "Reaction", "Space", "Pets")) { category ->
                     Text(
                         category,
-                        color = SpacePalette.secondary,
+                        color = if (activeCategory == category) SpacePalette.accentBright else SpacePalette.secondary,
                         fontSize = 11.sp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
                             .background(SpacePalette.surface)
                             .clickable {
-                                query = if (category == "Trending") "" else category.lowercase()
-                                search(query)
+                                activeCategory = category
+                                if (category == "Favorites") {
+                                    searchRequestId += 1
+                                    loading = false
+                                    gifError = null
+                                } else {
+                                    query = if (category == "Trending") "" else category.lowercase()
+                                    search(query)
+                                }
                             }
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                     )
@@ -1289,6 +1486,14 @@ private fun GifPickerSheet(
                     CircularProgressIndicator(color = SpacePalette.accent)
                 }
             } else {
+                if (results.isEmpty()) {
+                    Text(
+                        if (activeCategory == "Favorites") "Favorite a GIF to find it here." else "No GIFs found.",
+                        color = SpacePalette.secondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(vertical = 14.dp),
+                    )
+                }
                 androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
                     columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
                     modifier = Modifier.height(330.dp).padding(top = 10.dp),
@@ -1297,12 +1502,24 @@ private fun GifPickerSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     androidx.compose.foundation.lazy.grid.items(results) { gif ->
-                        AsyncImage(
-                            model = gif.preview,
-                            contentDescription = gif.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(12.dp)).clickable { onSelect(gif.url) },
-                        )
+                        Box {
+                            AsyncImage(
+                                model = gif.preview,
+                                contentDescription = gif.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(12.dp)).clickable { onSelect(gif.url) },
+                            )
+                            IconButton(
+                                onClick = { onToggleFavorite(gif.url) },
+                                modifier = Modifier.align(Alignment.TopEnd).padding(2.dp).size(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (gif.url in favoriteGifUrls) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = if (gif.url in favoriteGifUrls) "Remove favorite GIF" else "Favorite GIF",
+                                    tint = if (gif.url in favoriteGifUrls) SpacePalette.crimson else Color.White,
+                                )
+                            }
+                        }
                     }
                 }
             }

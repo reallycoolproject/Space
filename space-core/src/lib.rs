@@ -537,6 +537,57 @@ pub fn decrypt_message(
     decrypt_message_internal(&cipher_or_json, &priv_key, current_user_id.as_deref())
 }
 
+/// Re-wraps the AES key in a v3 group envelope for a newly authorized recipient.
+#[uniffi::export]
+pub fn rewrap_group_message_key_for_recipient(
+    envelope_json: String,
+    source_private_key_b64: String,
+    source_user_id: String,
+    target_public_key_b64: String,
+) -> Result<Option<String>, SpaceCryptoError> {
+    let value: serde_json::Value =
+        serde_json::from_str(&envelope_json).map_err(|error| SpaceCryptoError::InvalidEnvelope {
+            msg: format!("Could not parse group envelope: {error}"),
+        })?;
+    let envelope: V3Envelope =
+        serde_json::from_value(value).map_err(|error| SpaceCryptoError::InvalidEnvelope {
+            msg: format!("Expected a v3 group envelope: {error}"),
+        })?;
+    if envelope.v != 3 || !envelope.e2ee {
+        return Ok(None);
+    }
+    let source_id = source_user_id.trim();
+    let Some(wrapped_key) = envelope
+        .keys
+        .get(source_id)
+        .or_else(|| envelope.keys.iter().find(|(id, _)| id.trim() == source_id).map(|(_, key)| key))
+    else {
+        return Ok(None);
+    };
+
+    let source_private_key = parse_private_key(&source_private_key_b64)?;
+    let encrypted_key = decode_b64(wrapped_key)?;
+    let raw_key = source_private_key
+        .decrypt(Oaep::new::<Sha256>(), &encrypted_key)
+        .map_err(|error| SpaceCryptoError::CryptoFailed {
+            msg: format!("Could not unwrap the source message key: {error}"),
+        })?;
+    if raw_key.len() != 32 {
+        return Err(SpaceCryptoError::InvalidEnvelope {
+            msg: "The unwrapped group message key has an invalid length.".to_string(),
+        });
+    }
+
+    let target_public_key = parse_public_key(&target_public_key_b64)?;
+    let mut rng = OsRng;
+    let wrapped_target_key = target_public_key
+        .encrypt(&mut rng, Oaep::new::<Sha256>(), &raw_key)
+        .map_err(|error| SpaceCryptoError::CryptoFailed {
+            msg: format!("Could not wrap the message key for the target member: {error}"),
+        })?;
+    Ok(Some(BASE64.encode(wrapped_target_key)))
+}
+
 /// Exports either a web-compatible `SPACE-KEY-V1:...` transfer string or an Argon2id PIN-protected vault JSON.
 #[uniffi::export]
 pub fn export_encrypted_key_bundle(
@@ -1057,9 +1108,38 @@ mod tests {
             msg_json
         );
         assert_eq!(
-            decrypt_message(grp_env, bob.private_key_b64.clone(), Some("u2".to_string())).unwrap(),
+            decrypt_message(grp_env.clone(), bob.private_key_b64.clone(), Some("u2".to_string())).unwrap(),
             msg_json
         );
+        let carol = generate_identity_keypair().unwrap();
+        let wrapped_for_carol = rewrap_group_message_key_for_recipient(
+            grp_env.clone(),
+            alice.private_key_b64.clone(),
+            "u1".to_string(),
+            carol.public_key_b64.clone(),
+        )
+        .unwrap()
+        .unwrap();
+        let mut expanded: V3Envelope = serde_json::from_str(&grp_env).unwrap();
+        expanded.keys.insert("u3".to_string(), wrapped_for_carol);
+        let expanded_envelope = serde_json::to_string(&expanded).unwrap();
+        assert_eq!(
+            decrypt_message(
+                expanded_envelope.clone(),
+                carol.private_key_b64.clone(),
+                Some("u3".to_string()),
+            )
+            .unwrap(),
+            msg_json
+        );
+        assert!(rewrap_group_message_key_for_recipient(
+            grp_env,
+            carol.private_key_b64,
+            "u3".to_string(),
+            carol.public_key_b64,
+        )
+        .unwrap()
+        .is_none());
 
         // Portable Argon2id vault & SPACE-KEY-V1 export/import
         let pin_vault = export_encrypted_key_bundle(alice.private_key_b64.clone(), Some("123456".to_string())).unwrap();

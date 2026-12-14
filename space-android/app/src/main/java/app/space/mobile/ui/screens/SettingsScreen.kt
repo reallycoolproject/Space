@@ -1,6 +1,8 @@
 package app.space.mobile.ui.screens
 
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +53,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.json.JSONObject
 import app.space.mobile.ui.SpaceUiState
 import app.space.mobile.ui.theme.SpacePalette
 
@@ -62,6 +65,25 @@ private val sections = listOf(
     "Notifications",
     "Privacy & Safety",
     "About & Diagnostics",
+)
+
+private val builtInThemes = listOf(
+    "frutiger-aero",
+    "frutiger-eco",
+    "frutiger-aurora",
+    "frutiger-metro",
+    "frutiger-aqua",
+    "frutiger-glacier",
+    "frutiger-solar",
+    "frutiger-technozen",
+    "emo-rawr",
+    "cyber-goth",
+    "vaporwave",
+    "scene-queen",
+    "y2k",
+    "dormant",
+    "vector-bloom",
+    "superflat-pop",
 )
 
 @Composable
@@ -80,15 +102,54 @@ fun SettingsScreen(
     onChangePassword: (String, String) -> Unit,
     onCreateRecoveryKey: () -> Unit,
     onClearRecoveryKey: () -> Unit,
+    onUpdatePresenceStatus: (String) -> Unit,
+    onUpdateCustomActivity: (String) -> Unit,
+    onDeleteAccount: () -> Unit,
     notificationPermissionGranted: Boolean,
     onRequestNotificationPermission: () -> Unit,
 ) {
     var section by remember { mutableStateOf("Account") }
     var confirmLogout by remember { mutableStateOf(false) }
     var changePasswordDialog by remember { mutableStateOf(false) }
+    var deleteAccountDialog by remember { mutableStateOf(false) }
+    var deleteAccountConfirmation by remember { mutableStateOf("") }
+    var exportFeedback by remember { mutableStateOf<String?>(null) }
     var currentPassword by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
+    val selectedCustomColors = remember(state.themeId) { state.themeId.split(':') }
+    var customBackground by remember(state.themeId) {
+        mutableStateOf(selectedCustomColors.getOrNull(1)?.takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#09080C")
+    }
+    var customPanel by remember(state.themeId) {
+        mutableStateOf(selectedCustomColors.getOrNull(2)?.takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#14101A")
+    }
+    var customAccent by remember(state.themeId) {
+        mutableStateOf(selectedCustomColors.getOrNull(3)?.takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#E50914")
+    }
+    var customActivity by remember(state.user?.customActivity) {
+        mutableStateOf(state.user?.customActivity.orEmpty())
+    }
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    var pendingExport by remember { mutableStateOf<String?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val content = pendingExport
+        pendingExport = null
+        if (uri == null) {
+            exportFeedback = "Export cancelled."
+        } else if (content == null) {
+            exportFeedback = "Export data was not ready. Try again."
+        } else {
+            try {
+                val output = context.contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Android could not open the selected export location.")
+                output.use { it.write(content.toByteArray(Charsets.UTF_8)) }
+                exportFeedback = "Account data exported."
+            } catch (error: Exception) {
+                exportFeedback = error.message ?: "Could not write the account export."
+            }
+        }
+    }
     LaunchedEffect(Unit) { onLoadPrivacySettings() }
     Column(modifier = Modifier.fillMaxSize().background(SpacePalette.background)) {
         Row(
@@ -133,6 +194,47 @@ fun SettingsScreen(
                         item { SettingInfo("Email", state.user?.email ?: "No email address is associated with this account.") }
                         item { SettingInfo("Encryption", if (state.cryptoReady) "Keys protected on this device" else "Key setup required") }
                         item { SettingInfo("Session", if (state.socketConnected) "Connected" else "Reconnecting") }
+                        item {
+                            Column(
+                                modifier = Modifier.fillMaxWidth()
+                                    .background(SpacePalette.panel, RoundedCornerShape(13.dp))
+                                    .padding(13.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text("Presence", color = SpacePalette.secondary, fontSize = 12.sp)
+                                listOf(
+                                    "active" to "Online",
+                                    "inactive" to "Idle",
+                                    "dnd" to "Do not disturb",
+                                    "offline" to "Invisible",
+                                ).forEach { (value, label) ->
+                                    SelectableSettingRow(
+                                        title = label,
+                                        selected = state.user?.status == value,
+                                        onClick = { onUpdatePresenceStatus(value) },
+                                    )
+                                }
+                            }
+                        }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                OutlinedTextField(
+                                    value = customActivity,
+                                    onValueChange = { if (it.length <= 100) customActivity = it },
+                                    label = { Text("Custom activity") },
+                                    supportingText = { Text("${customActivity.length}/100") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Button(
+                                    onClick = { onUpdateCustomActivity(customActivity) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                                ) {
+                                    Text("Save activity")
+                                }
+                            }
+                        }
                         state.passwordChangeMessage?.let { message -> item { SettingInfo("Password", message) } }
                         item {
                             SettingsAction("Change password", "Refreshes the encrypted key backup for other devices", Icons.Rounded.Security) {
@@ -157,12 +259,101 @@ fun SettingsScreen(
                                 Text("Log out")
                             }
                         }
+                        item {
+                            SettingsAction("Export account data", "Save your profile and local app preferences as JSON", Icons.Rounded.Key) {
+                                val profile = state.user
+                                val prefs = context.getSharedPreferences("space_settings_v2", Context.MODE_PRIVATE)
+                                val export = JSONObject()
+                                    .put("exportedAt", System.currentTimeMillis())
+                                    .put(
+                                        "profile",
+                                        JSONObject()
+                                            .put("userId", profile?.id)
+                                            .put("username", profile?.username)
+                                            .put("email", profile?.email)
+                                            .put("displayName", profile?.displayName)
+                                            .put("bio", profile?.bio)
+                                            .put("avatar", profile?.avatarUrl)
+                                            .put("banner", profile?.bannerUrl)
+                                            .put("status", profile?.status)
+                                            .put("customActivity", profile?.customActivity),
+                                    )
+                                    .put(
+                                        "preferences",
+                                        JSONObject()
+                                            .put("theme", state.themeId)
+                                            .put("textScale", state.textScale.toDouble())
+                                            .put("compactMessages", prefs.getBoolean("compact_messages", false))
+                                            .put("gifAutoplay", prefs.getBoolean("gif_autoplay", true))
+                                            .put("voiceMessageSpeed", prefs.getString("voice_speed", "1x"))
+                                            .put("messageNotifications", prefs.getBoolean("messageNotifications", true))
+                                            .put("friendRequestNotifications", prefs.getBoolean("friendRequestNotifications", true))
+                                            .put("callNotifications", prefs.getBoolean("callNotifications", true))
+                                            .put("mentionsOnly", prefs.getBoolean("mentionsOnly", false))
+                                            .put("soundEnabled", prefs.getBoolean("soundEnabled", true)),
+                                    )
+                                pendingExport = export.toString(2)
+                                exportLauncher.launch("space-account-${profile?.id ?: "export"}.json")
+                            }
+                        }
+                        exportFeedback?.let { feedback -> item { SettingInfo("Data export", feedback) } }
+                        item {
+                            Button(
+                                onClick = {
+                                    deleteAccountConfirmation = ""
+                                    deleteAccountDialog = true
+                                },
+                                enabled = !state.accountDeletionBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.crimson),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Delete account permanently")
+                            }
+                        }
                     }
                     "Appearance" -> {
                         item {
                             Text("Space theme", color = SpacePalette.secondary, fontSize = 12.sp)
                             Spacer(Modifier.height(6.dp))
-                            listOf("cyber-goth", "frutiger-metro", "y2k").forEach { theme ->
+                            Column(
+                                modifier = Modifier.fillMaxWidth()
+                                    .background(SpacePalette.panel, RoundedCornerShape(13.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("Custom palette", color = SpacePalette.text, fontWeight = FontWeight.SemiBold)
+                                Text("Enter six-digit hex colors to create a custom theme saved on this device.", color = SpacePalette.secondary, fontSize = 11.sp)
+                                OutlinedTextField(
+                                    value = customBackground,
+                                    onValueChange = { customBackground = it.take(7) },
+                                    label = { Text("Background (#RRGGBB)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = customPanel,
+                                    onValueChange = { customPanel = it.take(7) },
+                                    label = { Text("Panel (#RRGGBB)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = customAccent,
+                                    onValueChange = { customAccent = it.take(7) },
+                                    label = { Text("Accent (#RRGGBB)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                val validCustomPalette = listOf(customBackground, customPanel, customAccent)
+                                    .all { it.matches(Regex("#[0-9A-Fa-f]{6}")) }
+                                Button(
+                                    onClick = { onThemeChange("custom:$customBackground:$customPanel:$customAccent") },
+                                    enabled = validCustomPalette,
+                                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("Apply custom palette") }
+                            }
+                            builtInThemes.forEach { theme ->
                                 SelectableSettingRow(
                                     title = theme.replace('-', ' ').replaceFirstChar { it.uppercase() },
                                     selected = state.themeId == theme,
@@ -321,6 +512,50 @@ fun SettingsScreen(
                 }
             },
             dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("Cancel") } },
+            containerColor = SpacePalette.panel,
+        )
+    }
+    if (deleteAccountDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!state.accountDeletionBusy) deleteAccountDialog = false
+            },
+            title = { Text("Delete Space account?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "This permanently deletes your account and cannot be undone. Enter your username to confirm.",
+                        color = SpacePalette.warning,
+                    )
+                    OutlinedTextField(
+                        value = deleteAccountConfirmation,
+                        onValueChange = { deleteAccountConfirmation = it },
+                        label = { Text("Username") },
+                        singleLine = true,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteAccount()
+                    },
+                    enabled = !state.accountDeletionBusy &&
+                        deleteAccountConfirmation == state.user?.username,
+                ) {
+                    if (state.accountDeletionBusy) {
+                        CircularProgressIndicator(modifier = Modifier.width(18.dp).height(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text("Delete permanently", color = SpacePalette.danger)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { deleteAccountDialog = false },
+                    enabled = !state.accountDeletionBusy,
+                ) { Text("Cancel") }
+            },
             containerColor = SpacePalette.panel,
         )
     }

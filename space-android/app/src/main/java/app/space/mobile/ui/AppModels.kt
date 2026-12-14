@@ -2,6 +2,7 @@ package app.space.mobile.ui
 
 import org.webrtc.EglBase
 import org.webrtc.VideoTrack
+import app.space.mobile.data.network.SupportTicket
 
 data class SpaceUser(
     val id: String,
@@ -20,6 +21,39 @@ data class SpaceUser(
     val cameraOn: Boolean = false,
     val roleIds: Set<String> = emptySet(),
     val nickname: String? = null,
+    val customActivity: String? = null,
+    val pronouns: String? = null,
+    val themeGradientColor1: String = "#251435",
+    val themeGradientColor2: String = "#4b174f",
+    val themeGradientAngle: Int = 135,
+    val note: AccountNote? = null,
+)
+
+data class AccountNote(
+    val text: String = "",
+    val emoji: String? = null,
+    val gif: String? = null,
+    val expiresAt: String? = null,
+    val duration: String = "1day",
+    val customDurationMinutes: Int? = null,
+    val customEmojiName: String? = null,
+    val customEmojiUrl: String? = null,
+    val customEmojiJson: String? = null,
+    val songName: String? = null,
+    val songArtists: String? = null,
+    val reactions: List<NoteReactionSummary> = emptyList(),
+    val myReaction: NoteReactionSummary? = null,
+)
+
+data class NoteReactionSummary(
+    val userId: String,
+    val username: String,
+    val displayName: String?,
+    val avatarUrl: String?,
+    val emoji: String?,
+    val customEmojiName: String?,
+    val customEmojiUrl: String?,
+    val customEmojiAnimated: Boolean,
 )
 
 data class SpaceSummary(
@@ -29,6 +63,43 @@ data class SpaceSummary(
     val ownerId: String? = null,
     val unreadCount: Int = 0,
     val mentionCount: Int = 0,
+    val bannerUrl: String? = null,
+)
+
+data class SpaceSettingsSummary(
+    val name: String,
+    val description: String,
+    val iconUrl: String = "",
+    val bannerUrl: String = "",
+    val isPublic: Boolean,
+    val verificationLevel: String,
+    val defaultNotifications: String,
+    val explicitContentFilter: String,
+    val widgetEnabled: Boolean,
+    val widgetChannelId: String,
+    val shareHistoryWithNewMembers: Boolean,
+    val welcomeChannelId: String,
+    val welcomeMessageTemplate: String,
+    val autoRoleId: String,
+    val systemChannelId: String,
+    val rulesChannelId: String,
+)
+
+data class SpaceSettingsUpdate(
+    val name: String? = null,
+    val description: String? = null,
+    val isPublic: Boolean? = null,
+    val verificationLevel: String? = null,
+    val defaultNotifications: String? = null,
+    val explicitContentFilter: String? = null,
+    val widgetEnabled: Boolean? = null,
+    val widgetChannelId: String? = null,
+    val shareHistoryWithNewMembers: Boolean? = null,
+    val welcomeChannelId: String? = null,
+    val welcomeMessageTemplate: String? = null,
+    val autoRoleId: String? = null,
+    val systemChannelId: String? = null,
+    val rulesChannelId: String? = null,
 )
 
 data class PublicSpaceSummary(
@@ -73,6 +144,7 @@ data class SpaceRoleSummary(
 data class SpaceCategorySummary(
     val id: String,
     val name: String,
+    val permissionOverwrites: List<ChannelPermissionOverwriteSummary> = emptyList(),
 )
 
 data class SpaceBanSummary(
@@ -149,6 +221,15 @@ data class CustomSpaceEmojiSummary(
     val url: String,
     val spaceId: String,
     val spaceName: String,
+)
+
+data class SpaceAssetSummary(
+    val id: String,
+    val name: String,
+    val url: String,
+    val kind: String,
+    val animated: Boolean = false,
+    val associatedEmoji: String = "",
 )
 
 data class GifSummary(
@@ -264,6 +345,8 @@ data class SpaceUiState(
     val exploreLoading: Boolean = false,
     val exploreError: String? = null,
     val selectedSpaceId: String? = null,
+    val spaceSettings: SpaceSettingsSummary? = null,
+    val spaceAssets: List<SpaceAssetSummary> = emptyList(),
     val spacePermissions: Int = 0,
     val channels: List<ChannelSummary> = emptyList(),
     val spaceRoles: List<SpaceRoleSummary> = emptyList(),
@@ -284,6 +367,12 @@ data class SpaceUiState(
     val recoveryMessage: String? = null,
     val recoveryKeyBusy: Boolean = false,
     val recoveryKeyToShow: String? = null,
+    val accountDeletionBusy: Boolean = false,
+    val supportTickets: List<SupportTicket> = emptyList(),
+    val supportLoading: Boolean = false,
+    val supportSubmitting: Boolean = false,
+    val supportError: String? = null,
+    val supportMessage: String? = null,
     val newlyCreatedInviteCode: String? = null,
     val newlyCreatedWebhookUrl: String? = null,
     val selectedChannelId: String? = null,
@@ -295,12 +384,21 @@ data class SpaceUiState(
     val eventsLoading: Boolean = false,
     val selectedRoomId: String? = null,
     val messages: List<MessageSummary> = emptyList(),
+    val favoriteGifs: Set<String> = emptySet(),
     val typingUsers: List<String> = emptyList(),
     val conversations: List<ConversationSummary> = emptyList(),
     val messageRequests: List<MessageRequestSummary> = emptyList(),
     val savedMessages: List<SavedMessageSummary> = emptyList(),
     val channelPinnedMessageIds: Set<String> = emptySet(),
+    val translationMessageId: String? = null,
+    val translationOriginal: String? = null,
+    val translatedText: String? = null,
+    val translationSourceLanguage: String? = null,
+    val translationLoading: Boolean = false,
+    val translationError: String? = null,
     val friends: List<SpaceUser> = emptyList(),
+    val activityUsers: List<SpaceUser> = emptyList(),
+    val activityLoading: Boolean = false,
     val pendingFriendRequests: List<SpaceUser> = emptyList(),
     val friendSearchResults: List<SpaceUser> = emptyList(),
     val sentFriendRequestIds: Set<String> = emptySet(),
@@ -314,6 +412,7 @@ data class SpaceUiState(
     val themeId: String = "cyber-goth",
     val textScale: Float = 1f,
     val replyTo: MessageSummary? = null,
+    val pendingMessageDraft: String? = null,
     val isSending: Boolean = false,
     val error: String? = null,
     val cryptoReady: Boolean = false,
