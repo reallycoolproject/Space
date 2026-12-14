@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       api_url:
-        description: Optional backend URL baked into this build
+        description: Optional backend URL baked into the app; leave blank to enter it on the login screen
         required: false
         default: ''
         type: string
@@ -99,8 +99,7 @@ jobs:
           ORG_GRADLE_PROJECT_releaseKeyPassword: ${{ secrets.SPACE_ANDROID_KEY_PASSWORD }}
         run: |
           if [ -z "$API_URL" ]; then
-            echo "Set the SPACE_API_URL repository variable or provide the workflow api_url input."
-            exit 1
+            echo "No default server URL will be baked into the app. Enter the backend URL on the login screen."
           fi
           gradle -PapiUrl="$API_URL" assembleRelease --no-daemon --stacktrace
 

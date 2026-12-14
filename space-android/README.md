@@ -9,6 +9,13 @@ UniFFI bindings, packages the app, and uploads a new artifact named
 `Space-Mobile-Android-New-Client`. The previously uploaded APK artifact is
 historical and is not used by this project.
 
+For LAN testing, run the backend on the development PC and enter its reachable
+Wi-Fi address and port in the app's Server URL field (for example,
+`http://192.168.1.8:3000`). Do not use `127.0.0.1` on a physical phone: it points
+back to the phone. The Actions workflow can build with a blank `api_url`; the
+backend URL can then be entered at login. Keep the phone and PC on the same
+trusted Wi-Fi network and allow the backend port through the PC firewall.
+
 The mobile crypto bridge must preserve the format already used by Space web:
 RSA-OAEP/SHA-256-wrapped AES-256-GCM envelopes (v2 and multi-recipient v3).
 The repository does not currently define a distinct interoperable
