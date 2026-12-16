@@ -15,6 +15,7 @@ import org.webrtc.CameraVideoCapturer
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.audio.JavaAudioDeviceModule
 import org.webrtc.EglBase
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
@@ -323,7 +324,7 @@ class NativeWebRtcPeerEngine(
         val videoEncoderFactory =
             DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
         val videoDecoderFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
-        val audioDeviceModule = org.webrtc.JavaAudioDeviceModule.builder(appContext).createAudioDeviceModule()
+        val audioDeviceModule = JavaAudioDeviceModule.builder(appContext).createAudioDeviceModule()
         val newFactory = PeerConnectionFactory.builder()
             .setAudioDeviceModule(audioDeviceModule)
             .setVideoEncoderFactory(videoEncoderFactory)

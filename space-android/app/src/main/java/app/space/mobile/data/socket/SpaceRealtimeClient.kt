@@ -27,6 +27,7 @@ class SpaceRealtimeClient(
     serverUrl: String = BuildConfig.DEFAULT_SERVER_URL
 ) {
     private val socket: Socket
+    private val socketOptions: IO.Options
     private val listenerLock = Any()
     private val listeners = mutableMapOf<String, MutableList<Emitter.Listener>>()
 
@@ -40,6 +41,7 @@ class SpaceRealtimeClient(
             .setReconnectionDelay(1_000L)
             .setReconnectionDelayMax(30_000L)
             .build()
+        socketOptions = options
         socket = IO.socket(URI(serverUrl.trimEnd('/')), options)
     }
 
@@ -52,7 +54,7 @@ class SpaceRealtimeClient(
     fun updateAccessToken() {
         val token = credentials.accessToken()
             ?: throw IllegalStateException("No active access token")
-        socket.io().opts.auth = mapOf("token" to token)
+        socketOptions.auth = mapOf("token" to token)
         socket.disconnect()
         socket.connect()
     }

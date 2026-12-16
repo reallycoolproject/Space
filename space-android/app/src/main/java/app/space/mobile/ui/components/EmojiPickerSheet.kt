@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -123,6 +124,7 @@ private val emojiSearchTerms = mapOf(
 )
 
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
 fun EmojiPickerSheet(
     customEmojis: List<CustomSpaceEmojiSummary> = emptyList(),
     onDismiss: () -> Unit,

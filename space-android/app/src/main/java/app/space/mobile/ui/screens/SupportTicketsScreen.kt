@@ -124,7 +124,7 @@ fun SupportTicketsScreen(
         when {
             creating -> {
                 LazyColumn(
-                    modifier = modifier,
+                    modifier = Modifier,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -301,7 +301,7 @@ private fun TicketDetail(
 ) {
     val timeline = ticket.notes.sortedBy { it.timestamp }
     LazyColumn(
-        modifier = Modifier.weight(1f),
+        modifier = modifier,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {

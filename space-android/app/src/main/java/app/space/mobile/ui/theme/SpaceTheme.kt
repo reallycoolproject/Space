@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 
 object SpacePalette {
@@ -104,17 +105,6 @@ object SpacePalette {
     }
 }
 
-private val DarkColors = darkColorScheme(
-    primary = SpacePalette.accent,
-    onPrimary = Color.White,
-    secondary = SpacePalette.crimson,
-    background = SpacePalette.background,
-    surface = SpacePalette.panel,
-    onBackground = SpacePalette.text,
-    onSurface = SpacePalette.text,
-    error = SpacePalette.danger,
-)
-
 @Composable
 fun SpaceTheme(
     themeId: String = "cyber-goth",
@@ -124,16 +114,21 @@ fun SpaceTheme(
     SideEffect { SpacePalette.applyTheme(themeId) }
     val density = LocalDensity.current
     CompositionLocalProvider(
-        LocalDensity provides density.copy(fontScale = density.fontScale * textScale.coerceIn(0.8f, 1.5f)),
+        LocalDensity provides Density(
+            density = density.density,
+            fontScale = density.fontScale * textScale.coerceIn(0.8f, 1.5f),
+        ),
     ) {
         MaterialTheme(
-            colorScheme = DarkColors.copy(
+            colorScheme = darkColorScheme(
                 primary = SpacePalette.accent,
+                onPrimary = Color.White,
                 secondary = SpacePalette.crimson,
                 background = SpacePalette.background,
                 surface = SpacePalette.panel,
                 onBackground = SpacePalette.text,
                 onSurface = SpacePalette.text,
+                error = SpacePalette.danger,
             ),
             typography = MaterialTheme.typography,
             content = content,

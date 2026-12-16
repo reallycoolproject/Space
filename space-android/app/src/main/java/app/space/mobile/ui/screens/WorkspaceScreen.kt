@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Slider
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -79,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -95,6 +97,8 @@ import coil.compose.AsyncImage
 import app.space.mobile.ui.ActiveVoiceSummary
 import app.space.mobile.ui.AppDestination
 import app.space.mobile.ui.ChannelSummary
+import app.space.mobile.ui.ChannelPermissionOverwriteSummary
+import app.space.mobile.ui.SpaceCategorySummary
 import app.space.mobile.ui.ConversationSummary
 import app.space.mobile.ui.IncomingCallSummary
 import app.space.mobile.ui.GifSummary
@@ -417,16 +421,6 @@ fun WorkspaceScreen(
                             )
                         }
                     }
-                    if (noteDuration == "custom") {
-                        OutlinedTextField(
-                            value = noteCustomMinutes,
-                            onValueChange = { value ->
-                                if (value.length <= 6 && value.all(Char::isDigit)) noteCustomMinutes = value
-                            },
-                            label = { Text("Duration in minutes (1–527040)") },
-                            singleLine = true,
-                        )
-                    }
                 }
                 state.destination == AppDestination.MESSAGES -> {
                     if (state.selectedRoomId.isNullOrBlank()) {
@@ -467,7 +461,7 @@ fun WorkspaceScreen(
                             onOpenThread = {},
                             onCloseThread = {},
                             onCreateThread = {},
-                            onCreateForumPost = {},
+                            onCreateForumPost = { _, _ -> },
                             onSetThreadArchived = { _, _ -> },
                             onSetThreadLocked = { _, _ -> },
                             onDeleteThread = {},
@@ -542,6 +536,8 @@ fun WorkspaceScreen(
                         onSearchUsers = onSearchUsers,
                         onSendFriendRequest = onSendFriendRequest,
                         onRespondToFriendRequest = onRespondToFriendRequest,
+                        onRemoveFriend = onRemoveFriend,
+                        onSetFriendNickname = onSetFriendNickname,
                         onRespondToMessageRequest = onRespondToMessageRequest,
                         onSendOneTimeMessage = onSendOneTimeMessage,
                         modifier = Modifier.width(300.dp),
@@ -942,7 +938,7 @@ private fun SpaceManagementSheet(
 
     LaunchedEffect(spaceId, canManageSpace) {
         if (canManageSpace) {
-            onLoadSpaceInvites(spaceId)
+            onLoadInvites(spaceId)
             onLoadAudit(spaceId)
         }
     }
@@ -1176,7 +1172,7 @@ private fun SpaceManagementSheet(
                         if (canManageWebhooks) {
                             TextButton(onClick = {
                                 selectedAdminChannelId = channel.id
-                                onLoadSpaceWebhooks(channel.id)
+                                onLoadWebhooks(channel.id)
                             }) { Text("Hooks", color = SpacePalette.accentBright, fontSize = 10.sp) }
                         }
                         TextButton(onClick = {
@@ -1365,7 +1361,7 @@ private fun SpaceManagementSheet(
                             Text(if (state.invitesPaused) "Resume" else "Pause", color = SpacePalette.accentBright)
                         }
                     }
-                    TextButton(onClick = { onLoadSpaceInvites(spaceId); onLoadAudit(spaceId) }) {
+                    TextButton(onClick = { onLoadInvites(spaceId); onLoadAudit(spaceId) }) {
                         Text("Refresh", color = SpacePalette.secondary)
                     }
                 }

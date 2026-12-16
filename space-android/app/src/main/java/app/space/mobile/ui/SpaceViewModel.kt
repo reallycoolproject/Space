@@ -893,7 +893,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
                 api.deleteSpace(spaceId)
                 leaveCurrentRoom()
                 selectedSpaceDetails = null
-                val spaces = api.spaces().map(::toUiSpace)
+                val spaces = api.spaces().map { it.raw.toUiSpace() }
                 _state.update {
                     it.copy(
                         spaces = spaces,
@@ -1175,7 +1175,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
                         }.format(Date(end))
                     },
                 )
-                val event = created.toJsonObject().toSpaceEvent()
+                val event = created.toSpaceEvent()
                 _state.update { state ->
                     if (state.selectedSpaceId != spaceId) state
                     else state.copy(spaceEvents = (state.spaceEvents + event).sortedBy { it.startsAt })
@@ -3014,7 +3014,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
             json.optString("roomId").ifBlank { json.optString("_id").ifBlank { json.optString("id") } }
         }
         val conversations = conversationRows.mapNotNull { row ->
-            row.toJsonObject().toConversation(currentUserId, onlineIds)
+            row.toConversation(currentUserId, onlineIds)
         }
         val friends = snapshot.friends.map { friend ->
             friend.toJsonObject().toSpaceUser().let { user ->
@@ -3055,7 +3055,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
         }
         val savedMessages = snapshot.starredMessages.mapNotNull(::mapSavedMessage)
         val notifications = snapshot.notifications.mapIndexed { index, row ->
-            row.toJsonObject().toNotification(index)
+            row.toNotification(index)
         }
         val activityUsers = snapshot.activityUsers.mapNotNull { row ->
             row.toJsonObject().toSpaceUser().takeIf { it.id.isNotBlank() && it.note != null }
@@ -3076,6 +3076,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
                         url = url,
                         spaceId = spaceId,
                         spaceName = emoji.optString("spaceName").ifBlank { "Space" },
+                        animated = emoji.optBoolean("animated"),
                     )
                 }
             }
@@ -3103,7 +3104,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
                 val latest = api.notifications()
                 _state.update { current ->
                     current.copy(notifications = latest.mapIndexed { index, item ->
-                        item.toJsonObject().toNotification(index)
+                        item.toNotification(index)
                     })
                 }
             } catch (error: Exception) {
@@ -3263,10 +3264,10 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
             }
         }
         subscriptions += client.onMessageEvent("friend_request_accepted") {
-            reloadWorkspace()
+            viewModelScope.launch { reloadWorkspace() }
         }
         subscriptions += client.onMessageEvent("friend_request_declined") {
-            reloadWorkspace()
+            viewModelScope.launch { reloadWorkspace() }
         }
         subscriptions += client.onCallEvent("call:incoming", ::handleIncomingCall)
         subscriptions += client.onCallEvent("call:created", ::handleCallCreated)
@@ -4606,6 +4607,35 @@ private fun ApiObject.toNotification(index: Int): NotificationSummary {
         roomId = json.optString("roomId").takeIf { it.isNotBlank() },
         groupName = json.optString("groupName").takeIf { it.isNotBlank() },
     )
+}
+
+private fun ApiObject.toSpaceEvent(): SpaceEventSummary {
+    val json = toJsonObject()
+    val interestedUsers = json.optJSONArray("interestedUserIds")
+    return SpaceEventSummary(
+        id = json.optString("id").ifBlank { json.optString("_id") },
+        name = json.optString("name"),
+        description = json.optString("description"),
+        location = json.optString("location"),
+        startsAt = parseSpaceEventTimestamp(json.optString("scheduledStartAt")),
+        endsAt = json.optString("scheduledEndAt")
+            .takeIf(String::isNotBlank)
+            ?.let(::parseSpaceEventTimestamp),
+        createdBy = json.optString("createdBy"),
+        interestedUserIds = interestedUsers?.let { values ->
+            (0 until values.length()).mapNotNull { values.optString(it).takeIf(String::isNotBlank) }.toSet()
+        }.orEmpty(),
+    )
+}
+
+private fun parseSpaceEventTimestamp(value: String): Long {
+    value.toLongOrNull()?.let { return it }
+    return try {
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSX", Locale.US).parse(value)?.time
+            ?: System.currentTimeMillis()
+    } catch (_: Exception) {
+        System.currentTimeMillis()
+    }
 }
 
 private fun JSONObject.toSpaceUser(): SpaceUser {

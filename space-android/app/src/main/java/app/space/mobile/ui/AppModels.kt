@@ -221,6 +221,7 @@ data class CustomSpaceEmojiSummary(
     val url: String,
     val spaceId: String,
     val spaceName: String,
+    val animated: Boolean = false,
 )
 
 data class SpaceAssetSummary(

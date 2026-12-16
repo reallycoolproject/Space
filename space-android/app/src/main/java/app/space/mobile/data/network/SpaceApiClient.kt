@@ -6,11 +6,12 @@ import app.space.mobile.data.security.AndroidCredentialStore
 import app.space.mobile.ui.ChannelPermissionOverwriteSummary
 import app.space.mobile.ui.ChannelSummary
 import app.space.mobile.ui.CustomSpaceEmojiSummary
+import app.space.mobile.ui.SpaceCategorySummary
 import app.space.mobile.ui.SpaceSettingsUpdate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Authenticator
-import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -510,7 +511,7 @@ class SpaceApiClient(
     }
 
     suspend fun exploreSpaces(query: String, category: String?): List<ApiObject> {
-        val url = HttpUrl.parse("$root/api/spaces/explore")!!.newBuilder()
+        val url = "$root/api/spaces/explore".toHttpUrl().newBuilder()
         if (query.isNotBlank()) url.addQueryParameter("q", query)
         if (!category.isNullOrBlank()) url.addQueryParameter("category", category)
         return request("GET", url.build().toString().removePrefix(root)) { objects(it, "spaces") }
@@ -976,7 +977,7 @@ class SpaceApiClient(
         request("GET", "/api/pins/private") { objects(it, "items") }
 
     suspend fun channelPins(roomId: String): Set<String> {
-        val url = HttpUrl.parse("$root/api/pins/channel")!!.newBuilder()
+        val url = "$root/api/pins/channel".toHttpUrl().newBuilder()
             .addQueryParameter("roomId", roomId)
             .build()
         return request("GET", url.toString().removePrefix(root)) { response ->
@@ -1029,7 +1030,7 @@ class SpaceApiClient(
 
     suspend fun messages(roomId: String, before: String? = null, limit: Int = 100, around: String? = null): List<ChatMessage> {
         require(limit in 1..100)
-        val url = HttpUrl.parse("$root/api/messages/${pathSegment(roomId)}")!!.newBuilder()
+        val url = "$root/api/messages/${pathSegment(roomId)}".toHttpUrl().newBuilder()
             .addQueryParameter("limit", limit.toString())
         before?.let { url.addQueryParameter("before", it) }
         around?.let { url.addQueryParameter("around", it) }
@@ -1262,18 +1263,18 @@ class SpaceApiClient(
     }
 
     private fun <T> decodeResponse(response: Response, decode: (JSONObject) -> T): T {
-        val raw = response.body()?.string().orEmpty()
+        val raw = response.body.string()
         val parsed = try {
             JSONObject(raw)
         } catch (error: Exception) {
             if (!response.isSuccessful) {
-                throw SpaceApiException.Http(response.code(), "Request failed", raw)
+                throw SpaceApiException.Http(response.code, "Request failed", raw)
             }
             throw SpaceApiException.InvalidResponse("expected a JSON object", error)
         }
         if (!response.isSuccessful) {
             throw SpaceApiException.Http(
-                response.code(),
+                response.code,
                 parsed.optString("message").ifBlank { "Request failed" },
                 raw
             )
@@ -1371,7 +1372,7 @@ class SpaceApiClient(
 
     private inner class TokenAuthenticator : Authenticator {
         override fun authenticate(route: Route?, response: Response): Request? {
-            if (response.request().tag(PublicRequest::class.java) != null) return null
+            if (response.request.tag(PublicRequest::class.java) != null) return null
             if (responseCount(response) >= 2) return null
             synchronized(refreshLock) {
                 val accountId = credentials.activeAccountId() ?: return null
@@ -1379,11 +1380,11 @@ class SpaceApiClient(
                     credentials.logout(accountId)
                     return null
                 }
-                val tokenUsed = response.request().header("Authorization")
+                val tokenUsed = response.request.header("Authorization")
                     ?.removePrefix("Bearer ")
                 val currentAccess = credentials.accessToken()
                 if (!currentAccess.isNullOrBlank() && tokenUsed != currentAccess) {
-                    return response.request().newBuilder()
+                    return response.request.newBuilder()
                         .header("Authorization", "Bearer $currentAccess")
                         .build()
                 }
@@ -1395,7 +1396,7 @@ class SpaceApiClient(
                     .build()
                 val refreshed = try {
                     refreshClient.newCall(refreshRequest).execute().use { result ->
-                        val raw = result.body()?.string().orEmpty()
+                        val raw = result.body.string()
                         val json = try {
                             JSONObject(raw)
                         } catch (error: Exception) {
@@ -1403,11 +1404,11 @@ class SpaceApiClient(
                             JSONObject()
                         }
                         if (!result.isSuccessful || !json.optBoolean("ok")) {
-                            if (result.code() == 401 || result.code() == 403) {
+                            if (result.code == 401 || result.code == 403) {
                                 credentials.logout(accountId)
                                 return null
                             }
-                            throw IOException("Refresh endpoint returned HTTP ${result.code()}")
+                            throw IOException("Refresh endpoint returned HTTP ${result.code}")
                         }
                         if (!json.has("token") || !json.has("refreshToken")) {
                             throw IOException("Refresh response is missing token fields")
@@ -1427,7 +1428,7 @@ class SpaceApiClient(
                 } catch (error: Exception) {
                     throw IOException("Token refresh response could not be processed", error)
                 }
-                return response.request().newBuilder()
+                return response.request.newBuilder()
                     .header("Authorization", "Bearer $refreshed")
                     .build()
             }
@@ -1435,10 +1436,10 @@ class SpaceApiClient(
 
         private fun responseCount(response: Response): Int {
             var count = 1
-            var prior = response.priorResponse()
+            var prior = response.priorResponse
             while (prior != null) {
                 count++
-                prior = prior.priorResponse()
+                prior = prior.priorResponse
             }
             return count
         }
