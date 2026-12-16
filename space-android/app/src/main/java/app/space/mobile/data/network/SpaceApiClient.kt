@@ -1263,7 +1263,7 @@ class SpaceApiClient(
     }
 
     private fun <T> decodeResponse(response: Response, decode: (JSONObject) -> T): T {
-        val raw = response.body.string()
+        val raw = response.body?.string().orEmpty()
         val parsed = try {
             JSONObject(raw)
         } catch (error: Exception) {
@@ -1396,7 +1396,7 @@ class SpaceApiClient(
                     .build()
                 val refreshed = try {
                     refreshClient.newCall(refreshRequest).execute().use { result ->
-                        val raw = result.body.string()
+                        val raw = result.body?.string().orEmpty()
                         val json = try {
                             JSONObject(raw)
                         } catch (error: Exception) {
