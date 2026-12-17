@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,6 +26,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -551,7 +551,7 @@ fun WorkspaceScreen(
                 )
             }
 
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = channelDrawerOpen && state.destination == AppDestination.SPACES && state.selectedSpaceId != null,
                 enter = fadeIn(tween(130)) + slideInHorizontally(tween(210)) { -it },
                 exit = fadeOut(tween(110)) + slideOutHorizontally(tween(170)) { -it },
@@ -591,7 +591,7 @@ fun WorkspaceScreen(
                     }
                 }
             }
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = channelDrawerOpen && state.destination == AppDestination.MESSAGES,
                 enter = fadeIn(tween(130)) + slideInHorizontally(tween(210)) { -it },
                 exit = fadeOut(tween(110)) + slideOutHorizontally(tween(170)) { -it },
@@ -626,7 +626,7 @@ fun WorkspaceScreen(
                     )
                 }
             }
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = membersOpen,
                 enter = fadeIn(tween(130)) + slideInHorizontally(tween(210)) { it },
                 exit = fadeOut(tween(110)) + slideOutHorizontally(tween(170)) { it },
