@@ -40,7 +40,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -740,7 +739,10 @@ fun FrutigerActionButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     shape: Shape = CircleShape,
-    colors: ButtonColors = ButtonDefaults.buttonColors(),
+    containerColor: Color = SpacePalette.accent,
+    contentColor: Color = Color.White,
+    disabledContainerColor: Color = SpacePalette.raised,
+    disabledContentColor: Color = SpacePalette.secondary,
     border: BorderStroke? = null,
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
     interactionSource: MutableInteractionSource? = null,
@@ -753,8 +755,8 @@ fun FrutigerActionButton(
         animationSpec = tween(110),
         label = "aeroActionScale",
     )
-    val baseColor = colors.containerColor(enabled)
-    val foregroundColor = colors.contentColor(enabled)
+    val baseColor = if (enabled) containerColor else disabledContainerColor
+    val foregroundColor = if (enabled) contentColor else disabledContentColor
     val translucent = baseColor.alpha < 0.08f
     val fill = if (translucent) {
         Brush.verticalGradient(listOf(SpacePalette.surfaceHover, SpacePalette.surface))

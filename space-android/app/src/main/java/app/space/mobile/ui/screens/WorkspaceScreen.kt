@@ -62,7 +62,6 @@ import androidx.compose.material.icons.rounded.VideoCall
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Checkbox
@@ -1114,7 +1113,7 @@ private fun SpaceManagementSheet(
                         onUpdateSpaceSettings(SpaceSettingsUpdate(name = editSpaceName.trim(), description = editSpaceDescription))
                     },
                     enabled = editSpaceName.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                    containerColor = SpacePalette.accent,
                 ) { Text("Save Space details") }
                 AdminSettingToggle(
                     title = "List Space publicly",
@@ -1197,12 +1196,12 @@ private fun SpaceManagementSheet(
                 )
                 Button(
                     onClick = { onUpdateSpaceSettings(SpaceSettingsUpdate(welcomeMessageTemplate = editWelcomeTemplate)) },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                    containerColor = SpacePalette.accent,
                 ) { Text("Save welcome message") }
                 if (isSpaceOwner) {
                     Button(
                         onClick = { confirmDeleteSpace = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.crimson),
+                        containerColor = SpacePalette.crimson,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Delete Space permanently") }
                 }
@@ -1255,7 +1254,7 @@ private fun SpaceManagementSheet(
                         channelName = ""
                     },
                     enabled = channelName.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                    containerColor = SpacePalette.accent,
                 ) { Text("Create channel") }
                 state.channels.forEach { channel ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1303,7 +1302,7 @@ private fun SpaceManagementSheet(
                         categoryName = ""
                     },
                     enabled = categoryName.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                    containerColor = SpacePalette.accent,
                 ) { Text("Create category") }
                 state.spaceCategories.forEach { category ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1354,7 +1353,7 @@ private fun SpaceManagementSheet(
                         rolePermissions = 0
                     },
                     enabled = roleName.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                    containerColor = SpacePalette.accent,
                 ) { Text("Create role") }
                 state.spaceRoles.filterNot { it.id == "everyone" }.forEach { role ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1404,7 +1403,7 @@ private fun SpaceManagementSheet(
                 Button(
                     onClick = { assetPicker.launch("image/*") },
                     enabled = assetName.isNotBlank() && (assetKind != "stickers" || assetAssociatedEmoji.isNotBlank()),
-                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                    containerColor = SpacePalette.accent,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Choose image and upload") }
                 if (state.spaceAssets.isEmpty()) {
@@ -1493,7 +1492,7 @@ private fun SpaceManagementSheet(
                 if (canCreateInvite) {
                     Button(
                         onClick = { onCreateInvite(targetChannelId) },
-                        colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                        containerColor = SpacePalette.accent,
                     ) { Text("Create channel invite") }
                     state.spaceInvites.filter { it.channelId == targetChannelId }.forEach { invite ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1521,7 +1520,7 @@ private fun SpaceManagementSheet(
                             webhookName = ""
                         },
                         enabled = webhookName.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                        containerColor = SpacePalette.accent,
                     ) { Text("Create webhook") }
                     state.spaceWebhooks.filter { it.channelId == targetChannelId }.forEach { webhook ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -4018,7 +4017,7 @@ private fun ActiveCallOverlay(
             Button(
                 onClick = if (call.isCall) onHangup else onLeaveVoice,
                 shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.danger),
+                containerColor = SpacePalette.danger,
             ) { Text("End") }
         }
         Spacer(Modifier.height(20.dp))
@@ -4078,8 +4077,8 @@ private fun IncomingCallOverlay(call: IncomingCallSummary, onAccept: () -> Unit,
         Text(call.caller.displayName ?: call.caller.username, color = SpacePalette.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 15.dp))
         Spacer(Modifier.height(32.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            Button(onClick = onDecline, shape = CircleShape, colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.danger)) { Text("Decline") }
-            Button(onClick = onAccept, shape = CircleShape, colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.success)) { Text("Accept") }
+            Button(onClick = onDecline, shape = CircleShape, containerColor = SpacePalette.danger) { Text("Decline") }
+            Button(onClick = onAccept, shape = CircleShape, containerColor = SpacePalette.success) { Text("Accept") }
         }
     }
 }

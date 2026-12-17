@@ -28,7 +28,6 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -277,7 +276,7 @@ fun SettingsScreen(
                                 Button(
                                     onClick = { onUpdateCustomActivity(customActivity) },
                                     modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                                    containerColor = SpacePalette.accent,
                                 ) {
                                     Text("Save activity")
                                 }
@@ -299,7 +298,7 @@ fun SettingsScreen(
                         item {
                             Button(
                                 onClick = { confirmLogout = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.crimson),
+                                containerColor = SpacePalette.crimson,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(Icons.Rounded.Logout, null)
@@ -352,7 +351,7 @@ fun SettingsScreen(
                                     deleteAccountDialog = true
                                 },
                                 enabled = !state.accountDeletionBusy,
-                                colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.crimson),
+                                containerColor = SpacePalette.crimson,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text("Delete account permanently")
@@ -397,7 +396,7 @@ fun SettingsScreen(
                                 Button(
                                     onClick = { onThemeChange("custom:$customBackground:$customPanel:$customAccent") },
                                     enabled = validCustomPalette,
-                                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                                    containerColor = SpacePalette.accent,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) { Text("Apply custom palette") }
                             }
@@ -442,7 +441,7 @@ fun SettingsScreen(
                             Button(
                                 onClick = onRequestNotificationPermission,
                                 modifier = Modifier.fillMaxWidth(),
-                                colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                                containerColor = SpacePalette.accent,
                             ) {
                                 Text(if (notificationPermissionGranted) "Notification permission granted" else "Enable Android notifications")
                             }
@@ -470,7 +469,7 @@ fun SettingsScreen(
                                 Button(
                                     onClick = onCreateRecoveryKey,
                                     enabled = state.cryptoReady && !state.recoveryKeyBusy,
-                                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                                    containerColor = SpacePalette.accent,
                                 ) {
                                     if (state.recoveryKeyBusy) {
                                         CircularProgressIndicator(modifier = Modifier.width(18.dp).height(18.dp), strokeWidth = 2.dp)

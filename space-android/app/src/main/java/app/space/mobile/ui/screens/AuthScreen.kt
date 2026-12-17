@@ -24,7 +24,6 @@ import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -262,12 +261,10 @@ fun AuthScreen(
                             .fillMaxWidth()
                             .height(52.dp),
                         shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = SpacePalette.accent,
-                            contentColor = Color.White,
-                            disabledContainerColor = SpacePalette.raised,
-                            disabledContentColor = SpacePalette.secondary,
-                        ),
+                        containerColor = SpacePalette.accent,
+                        contentColor = Color.White,
+                        disabledContainerColor = SpacePalette.raised,
+                        disabledContentColor = SpacePalette.secondary,
                     ) {
                         if (busy || (showPasswordRecovery && recoveryBusy)) {
                             CircularProgressIndicator(modifier = Modifier.padding(4.dp), color = Color.White)

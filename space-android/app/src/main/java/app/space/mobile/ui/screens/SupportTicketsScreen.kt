@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -194,7 +193,7 @@ fun SupportTicketsScreen(
                             enabled = !state.supportSubmitting && subject.isNotBlank() && description.isNotBlank() &&
                                 subject.length <= 200 && description.length <= 10_000 && attachments.size <= 5,
                             modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                            containerColor = SpacePalette.accent,
                         ) {
                             if (state.supportSubmitting) CircularProgressIndicator(modifier = Modifier.width(18.dp).height(18.dp), strokeWidth = 2.dp)
                             else Text("Submit ticket")
@@ -233,7 +232,7 @@ fun SupportTicketsScreen(
                     }
                     Button(
                         onClick = { creating = true; onClearFeedback() },
-                        colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                        containerColor = SpacePalette.accent,
                     ) {
                         Text("New")
                     }
@@ -330,7 +329,7 @@ private fun TicketDetail(
                     onClick = onReopen,
                     enabled = !submitting,
                     modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                    containerColor = SpacePalette.accent,
                 ) {
                     Text("Reopen ticket")
                 }
@@ -355,7 +354,7 @@ private fun TicketDetail(
                     onClick = onSendReply,
                     enabled = !submitting && (reply.isNotBlank() || attachments.isNotEmpty()) && attachments.size <= 5,
                     modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                    containerColor = SpacePalette.accent,
                 ) {
                     if (submitting) CircularProgressIndicator(modifier = Modifier.width(18.dp).height(18.dp), strokeWidth = 2.dp)
                     else Text("Send reply")

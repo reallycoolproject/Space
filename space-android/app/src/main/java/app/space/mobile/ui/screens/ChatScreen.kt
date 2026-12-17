@@ -66,7 +66,6 @@ import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.VideoCall
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -1021,7 +1020,7 @@ private fun GroupManagementSheet(
                         )
                     },
                     enabled = name.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                    containerColor = SpacePalette.accent,
                 ) {
                     Text("Save group details")
                 }
@@ -1117,7 +1116,7 @@ private fun GroupManagementSheet(
                         selectedInvites = emptySet()
                     },
                     enabled = selectedInvites.isNotEmpty(),
-                    colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent),
+                    containerColor = SpacePalette.accent,
                 ) {
                     Text("Invite selected")
                 }
