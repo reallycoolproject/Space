@@ -34,16 +34,19 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.space.mobile.ui.SpaceUiState
+import app.space.mobile.ui.theme.FrutigerButton
 import app.space.mobile.ui.theme.GlassPanel
+import app.space.mobile.ui.theme.SpaceBackdrop
 import app.space.mobile.ui.theme.SpacePalette
 
 @Composable
 fun KeyUnlockScreen(state: SpaceUiState, onUnlock: (String) -> Unit) {
     var passphrase by remember { mutableStateOf("") }
-    Box(
-        modifier = Modifier.fillMaxSize().background(SpacePalette.background).imePadding(),
-        contentAlignment = Alignment.Center,
-    ) {
+    SpaceBackdrop(modifier = Modifier.imePadding()) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
         GlassPanel(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(22.dp),
@@ -71,16 +74,15 @@ fun KeyUnlockScreen(state: SpaceUiState, onUnlock: (String) -> Unit) {
                     ),
                 )
                 state.authError?.let { Text(it, color = SpacePalette.danger, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp)) }
-                Button(
+                FrutigerButton(
+                    text = if (state.authBusy) "Unlocking…" else "Unlock",
                     onClick = { onUnlock(passphrase) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 15.dp),
                     enabled = passphrase.isNotBlank() && !state.authBusy,
-                    modifier = Modifier.fillMaxWidth().padding(top = 15.dp).height(48.dp),
-                    shape = RoundedCornerShape(13.dp),
-                ) {
-                    if (state.authBusy) CircularProgressIndicator(modifier = Modifier.height(19.dp), strokeWidth = 2.dp, color = Color.White)
-                    else Text("Unlock", fontWeight = FontWeight.Bold)
-                }
+                    height = 48.dp,
+                )
             }
+        }
         }
     }
 }

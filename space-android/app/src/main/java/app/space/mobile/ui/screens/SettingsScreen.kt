@@ -4,8 +4,10 @@ import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -44,6 +47,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -56,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import org.json.JSONObject
 import app.space.mobile.ui.SpaceUiState
 import app.space.mobile.ui.theme.SpacePalette
+import app.space.mobile.ui.theme.mix
 
 private val sections = listOf(
     "Account",
@@ -151,31 +157,66 @@ fun SettingsScreen(
         }
     }
     LaunchedEffect(Unit) { onLoadPrivacySettings() }
-    Column(modifier = Modifier.fillMaxSize().background(SpacePalette.background)) {
+    Column(modifier = Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(56.dp).background(SpacePalette.panel).padding(horizontal = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            SpacePalette.panel.mix(Color.White, if (SpacePalette.isLight) 0.35f else 0.05f),
+                            SpacePalette.panel,
+                            SpacePalette.panel.mix(Color.Black, 0.14f),
+                        ),
+                    ),
+                )
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Back", tint = SpacePalette.text) }
-            Text("Settings", color = SpacePalette.text, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            Text("Settings", color = SpacePalette.text, fontSize = 19.sp, fontWeight = FontWeight.Black)
         }
-        Row(modifier = Modifier.fillMaxSize()) {
-            LazyColumn(
-                modifier = Modifier.width(146.dp).background(SpacePalette.panel),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 10.dp, horizontal = 7.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(SpacePalette.accent.copy(alpha = 0.30f)),
+        )
+        Column(modifier = Modifier.fillMaxSize()) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth().background(SpacePalette.surface.copy(alpha = 0.55f)),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(sections) { item ->
                     Text(
                         item,
-                        color = if (section == item) SpacePalette.text else SpacePalette.secondary,
-                        fontSize = 12.sp,
-                        fontWeight = if (section == item) FontWeight.Bold else FontWeight.Medium,
+                        color = if (section == item) Color.White else SpacePalette.secondary,
+                        fontSize = 11.sp,
+                        fontWeight = if (section == item) FontWeight.Black else FontWeight.SemiBold,
+                        maxLines = 1,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .background(if (section == item) SpacePalette.raised else Color.Transparent, RoundedCornerShape(9.dp))
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                if (section == item) {
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            SpacePalette.accent.mix(Color.White, 0.28f),
+                                            SpacePalette.accent,
+                                        ),
+                                    )
+                                } else {
+                                    Brush.verticalGradient(listOf(SpacePalette.surfaceHover, SpacePalette.surface))
+                                },
+                            )
+                            .border(
+                                1.dp,
+                                if (section == item) SpacePalette.accent.mix(Color.White, 0.35f) else SpacePalette.border,
+                                RoundedCornerShape(999.dp),
+                            )
                             .clickable { section = item }
-                            .padding(horizontal = 9.dp, vertical = 11.dp),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
             }
@@ -185,7 +226,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 item {
-                    Text(section, color = SpacePalette.text, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                    Text(section, color = SpacePalette.text, fontSize = 21.sp, fontWeight = FontWeight.Black)
                     Spacer(Modifier.height(8.dp))
                 }
                 when (section) {
@@ -641,9 +682,18 @@ fun SettingsScreen(
 @Composable
 private fun SettingInfo(title: String, description: String) {
     Column(
-        modifier = Modifier.fillMaxWidth().background(SpacePalette.panel, RoundedCornerShape(13.dp)).padding(13.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(SpacePalette.surface.copy(alpha = 0.60f), SpacePalette.panel.copy(alpha = 0.94f)),
+                ),
+            )
+            .border(1.dp, SpacePalette.border, RoundedCornerShape(14.dp))
+            .padding(13.dp),
     ) {
-        Text(title, color = SpacePalette.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(title, color = SpacePalette.text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Text(description, color = SpacePalette.secondary, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -651,13 +701,23 @@ private fun SettingInfo(title: String, description: String) {
 @Composable
 private fun SettingsAction(title: String, description: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().background(SpacePalette.panel, RoundedCornerShape(13.dp)).clickable(onClick = onClick).padding(13.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(SpacePalette.surfaceHover.copy(alpha = 0.60f), SpacePalette.panel.copy(alpha = 0.94f)),
+                ),
+            )
+            .border(1.dp, SpacePalette.border, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, tint = SpacePalette.accentBright)
         Spacer(Modifier.width(12.dp))
         Column {
-            Text(title, color = SpacePalette.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(title, color = SpacePalette.text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             Text(description, color = SpacePalette.secondary, fontSize = 11.sp)
         }
     }
@@ -666,10 +726,15 @@ private fun SettingsAction(title: String, description: String, icon: androidx.co
 @Composable
 private fun SelectableSettingRow(title: String, selected: Boolean, onClick: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) SpacePalette.accent.copy(alpha = 0.16f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, color = SpacePalette.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Text(title, color = SpacePalette.text, fontSize = 13.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f))
         if (selected) Icon(Icons.Rounded.Check, null, tint = SpacePalette.accentBright)
     }
 }

@@ -1,23 +1,32 @@
 package app.space.mobile.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,6 +39,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -81,13 +91,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.viewinterop.AndroidView
@@ -116,7 +130,15 @@ import app.space.mobile.ui.CustomSpaceEmojiSummary
 import app.space.mobile.ui.SpaceSettingsUpdate
 import app.space.mobile.ui.components.ChannelDrawer
 import app.space.mobile.ui.components.SpaceRail
+import app.space.mobile.ui.theme.AeroChip
+import app.space.mobile.ui.theme.AeroScreenTitle
+import app.space.mobile.ui.theme.AeroTile
+import app.space.mobile.ui.theme.CountBadge
+import app.space.mobile.ui.theme.FrutigerButton
+import app.space.mobile.ui.theme.FrutigerIconButton
+import app.space.mobile.ui.theme.SpaceBackdrop
 import app.space.mobile.ui.theme.SpacePalette
+import app.space.mobile.ui.theme.mix
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -127,6 +149,7 @@ fun WorkspaceScreen(
     state: SpaceUiState,
     onDestination: (AppDestination) -> Unit,
     onHome: () -> Unit,
+    onCloseConversation: () -> Unit,
     onSelectSpace: (SpaceSummary) -> Unit,
     onSelectChannel: (ChannelSummary) -> Unit,
     onOpenConversation: (ConversationSummary) -> Unit,
@@ -272,35 +295,66 @@ fun WorkspaceScreen(
     var showEvents by remember { mutableStateOf(false) }
     var horizontalDistance by remember { mutableFloatStateOf(0f) }
     var horizontalStartX by remember { mutableFloatStateOf(0f) }
+    val haptics = LocalHapticFeedback.current
+    val canNavigateBack = channelDrawerOpen || membersOpen || showSettings || showSavedMessages ||
+        showSupportTickets || showNoteActivity || showEvents || showSpaceManagement || expandedCall ||
+        state.selectedThreadId != null ||
+        (state.destination == AppDestination.MESSAGES && !state.selectedRoomId.isNullOrBlank()) ||
+        (state.destination == AppDestination.SPACES && state.selectedSpaceId != null) ||
+        state.destination != AppDestination.SPACES
+    BackHandler(enabled = canNavigateBack) {
+        when {
+            showNoteActivity -> showNoteActivity = false
+            showSupportTickets -> showSupportTickets = false
+            showSettings -> showSettings = false
+            showSavedMessages -> showSavedMessages = false
+            showEvents -> showEvents = false
+            showSpaceManagement -> showSpaceManagement = false
+            expandedCall -> expandedCall = false
+            membersOpen -> membersOpen = false
+            channelDrawerOpen -> channelDrawerOpen = false
+            state.selectedThreadId != null -> onCloseThread()
+            state.destination == AppDestination.MESSAGES && !state.selectedRoomId.isNullOrBlank() -> onCloseConversation()
+            state.destination == AppDestination.SPACES && state.selectedSpaceId != null -> onHome()
+            state.destination != AppDestination.SPACES -> onDestination(AppDestination.SPACES)
+        }
+    }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SpacePalette.background)
-            .pointerInput(state.destination, channelDrawerOpen, membersOpen) {
-                val edgeWidth = 28.dp.toPx()
-                detectHorizontalDragGestures(
-                    onDragStart = { horizontalStartX = it.x },
-                    onHorizontalDrag = { _, amount -> horizontalDistance += amount },
-                    onDragEnd = {
-                        if (
-                            horizontalDistance > 80.dp.toPx() &&
-                            horizontalStartX < edgeWidth &&
-                            state.destination == AppDestination.SPACES
-                        ) {
-                            channelDrawerOpen = true
-                        } else if (
-                            horizontalDistance < -80.dp.toPx() &&
-                            horizontalStartX > size.width - edgeWidth
-                        ) {
-                            membersOpen = true
-                        }
-                        horizontalDistance = 0f
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val wideLayout = maxWidth >= 760.dp
+        val drawerWidth = minOf(maxWidth * 0.86f, 340.dp)
+        val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        SpaceBackdrop {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding()
+                    .pointerInput(state.destination, channelDrawerOpen, membersOpen) {
+                        val edgeWidth = 28.dp.toPx()
+                        detectHorizontalDragGestures(
+                            onDragStart = { horizontalStartX = it.x },
+                            onHorizontalDrag = { _, amount -> horizontalDistance += amount },
+                            onDragEnd = {
+                                if (
+                                    horizontalDistance > 80.dp.toPx() &&
+                                    horizontalStartX < edgeWidth &&
+                                    state.destination == AppDestination.SPACES
+                                ) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    channelDrawerOpen = true
+                                } else if (
+                                    horizontalDistance < -80.dp.toPx() &&
+                                    horizontalStartX > size.width - edgeWidth
+                                ) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    membersOpen = true
+                                }
+                                horizontalDistance = 0f
+                            },
+                            onDragCancel = { horizontalDistance = 0f },
+                        )
                     },
-                    onDragCancel = { horizontalDistance = 0f },
-                )
-            },
-    ) {
+            ) {
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 showNoteActivity -> NoteActivityScreen(
@@ -365,16 +419,18 @@ fun WorkspaceScreen(
                     } else {
                         val space = state.spaces.firstOrNull { it.id == state.selectedSpaceId }
                         Row(Modifier.fillMaxSize()) {
-                            SpaceRail(
-                                spaces = state.spaces,
-                                selectedSpaceId = state.selectedSpaceId,
-                                onHome = onHome,
-                                onSelectSpace = {
-                                    onSelectSpace(it)
-                                    channelDrawerOpen = true
-                                },
-                                onAddSpace = { addSpaceDialog = true },
-                            )
+                            if (wideLayout) {
+                                SpaceRail(
+                                    spaces = state.spaces,
+                                    selectedSpaceId = state.selectedSpaceId,
+                                    onHome = onHome,
+                                    onSelectSpace = {
+                                        onSelectSpace(it)
+                                        channelDrawerOpen = true
+                                    },
+                                    onAddSpace = { addSpaceDialog = true },
+                                )
+                            }
                             ChatScreen(
                                 state = state,
                                 channelTitle = state.selectedThreadTitle
@@ -418,6 +474,7 @@ fun WorkspaceScreen(
                                 onUpdateGroupRole = onUpdateGroupRole,
                                 onSetGroupNickname = onSetGroupNickname,
                                 onLeaveGroup = onLeaveGroup,
+                                onBrowseSpaces = onHome,
                             )
                         }
                     }
@@ -473,6 +530,7 @@ fun WorkspaceScreen(
                             onUpdateGroupRole = onUpdateGroupRole,
                             onSetGroupNickname = onSetGroupNickname,
                             onLeaveGroup = onLeaveGroup,
+                            onCloseConversation = onCloseConversation,
                         )
                     }
                 }
@@ -493,35 +551,59 @@ fun WorkspaceScreen(
                 )
             }
 
-            if (channelDrawerOpen && state.destination == AppDestination.SPACES && state.selectedSpaceId != null) {
-                Row(
-                    modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Spacer(Modifier.width(66.dp))
-                    ChannelDrawer(
-                        spaceName = state.spaces.firstOrNull { it.id == state.selectedSpaceId }?.name ?: "Space",
-                        channels = state.channels,
-                        selectedChannelId = state.selectedChannelId,
-                        onSelectChannel = {
-                            onSelectChannel(it)
-                            if (it.kind.equals("voice", ignoreCase = true)) {
-                                state.selectedSpaceId?.let { spaceId -> onJoinVoice(spaceId, it.id) }
-                            }
-                            channelDrawerOpen = false
-                        },
-                        onInvite = { state.selectedSpaceId?.let(onInviteSpace) },
-                        onEvents = { channelDrawerOpen = false; showEvents = true },
-                        onSpaceSettings = { channelDrawerOpen = false; showSpaceManagement = true },
+            AnimatedVisibility(
+                visible = channelDrawerOpen && state.destination == AppDestination.SPACES && state.selectedSpaceId != null,
+                enter = fadeIn(tween(130)) + slideInHorizontally(tween(210)) { -it },
+                exit = fadeOut(tween(110)) + slideOutHorizontally(tween(170)) { -it },
+                modifier = Modifier.matchParentSize(),
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .background(Color.Black.copy(alpha = 0.46f))
+                            .clickable { channelDrawerOpen = false },
                     )
-                    Spacer(Modifier.weight(1f).fillMaxHeight().clickable { channelDrawerOpen = false })
+                    Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                        if (wideLayout) Spacer(Modifier.width(68.dp))
+                        ChannelDrawer(
+                            spaceName = state.spaces.firstOrNull { it.id == state.selectedSpaceId }?.name ?: "Space",
+                            channels = state.channels,
+                            selectedChannelId = state.selectedChannelId,
+                            onSelectChannel = {
+                                onSelectChannel(it)
+                                if (it.kind.equals("voice", ignoreCase = true)) {
+                                    state.selectedSpaceId?.let { spaceId -> onJoinVoice(spaceId, it.id) }
+                                }
+                                channelDrawerOpen = false
+                            },
+                            onInvite = { state.selectedSpaceId?.let(onInviteSpace) },
+                            onEvents = { channelDrawerOpen = false; showEvents = true },
+                            onSpaceSettings = { channelDrawerOpen = false; showSpaceManagement = true },
+                            modifier = Modifier.width(drawerWidth),
+                            memberCount = state.members.size,
+                            onBrowseSpaces = {
+                                channelDrawerOpen = false
+                                onHome()
+                            },
+                            onClose = { channelDrawerOpen = false },
+                        )
+                    }
                 }
             }
-            if (channelDrawerOpen && state.destination == AppDestination.MESSAGES) {
-                Row(
-                    modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            AnimatedVisibility(
+                visible = channelDrawerOpen && state.destination == AppDestination.MESSAGES,
+                enter = fadeIn(tween(130)) + slideInHorizontally(tween(210)) { -it },
+                exit = fadeOut(tween(110)) + slideOutHorizontally(tween(170)) { -it },
+                modifier = Modifier.matchParentSize(),
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .background(Color.Black.copy(alpha = 0.46f))
+                            .clickable { channelDrawerOpen = false },
+                    )
                     ConversationList(
                         state = state,
                         onSelect = {
@@ -540,35 +622,43 @@ fun WorkspaceScreen(
                         onSetFriendNickname = onSetFriendNickname,
                         onRespondToMessageRequest = onRespondToMessageRequest,
                         onSendOneTimeMessage = onSendOneTimeMessage,
-                        modifier = Modifier.width(300.dp),
+                        modifier = Modifier.width(drawerWidth),
                     )
-                    Spacer(Modifier.weight(1f).fillMaxHeight().clickable { channelDrawerOpen = false })
                 }
             }
-            if (membersOpen) {
-                Row(
-                    modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f)),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    Spacer(Modifier.weight(1f).fillMaxHeight().clickable { membersOpen = false })
-                    MembersDrawer(
-                        members = state.members,
-                        spaceId = state.selectedSpaceId,
-                        permissions = state.spacePermissions,
-                        currentUserId = state.user?.id,
-                        onClose = { membersOpen = false },
-                        onMessageMember = {
-                            onMessageMember(it)
-                            membersOpen = false
-                        },
-                        onBlockUser = onBlockUser,
-                        onKickMember = onKickSpaceMember,
-                        onBanMember = onBanSpaceMember,
-                        onTimeoutMember = onTimeoutSpaceMember,
-                        roles = state.spaceRoles,
-                        onSetMemberRoles = onSetSpaceMemberRoles,
-                        onSetNickname = onSetSpaceMemberNickname,
+            AnimatedVisibility(
+                visible = membersOpen,
+                enter = fadeIn(tween(130)) + slideInHorizontally(tween(210)) { it },
+                exit = fadeOut(tween(110)) + slideOutHorizontally(tween(170)) { it },
+                modifier = Modifier.matchParentSize(),
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .background(Color.Black.copy(alpha = 0.46f))
+                            .clickable { membersOpen = false },
                     )
+                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.End) {
+                        MembersDrawer(
+                            members = state.members,
+                            spaceId = state.selectedSpaceId,
+                            permissions = state.spacePermissions,
+                            currentUserId = state.user?.id,
+                            onClose = { membersOpen = false },
+                            onMessageMember = {
+                                onMessageMember(it)
+                                membersOpen = false
+                            },
+                            onBlockUser = onBlockUser,
+                            onKickMember = onKickSpaceMember,
+                            onBanMember = onBanSpaceMember,
+                            onTimeoutMember = onTimeoutSpaceMember,
+                            roles = state.spaceRoles,
+                            onSetMemberRoles = onSetSpaceMemberRoles,
+                            onSetNickname = onSetSpaceMemberNickname,
+                        )
+                    }
                 }
             }
             if (showEvents) {
@@ -688,21 +778,25 @@ fun WorkspaceScreen(
             }
         }
 
-        state.activeVoice?.let { voice ->
-            ActiveVoiceStrip(
-                call = voice,
-                onExpand = { expandedCall = true },
-                onMute = onToggleMute,
-                onDisconnect = if (voice.isCall) onHangup else onLeaveVoice,
-            )
+        if (!imeVisible) {
+            state.activeVoice?.let { voice ->
+                ActiveVoiceStrip(
+                    call = voice,
+                    onExpand = { expandedCall = true },
+                    onMute = onToggleMute,
+                    onDisconnect = if (voice.isCall) onHangup else onLeaveVoice,
+                )
+            }
+            BottomNavigation(state = state, onDestination = {
+                showSettings = false
+                showSavedMessages = false
+                channelDrawerOpen = false
+                membersOpen = false
+                onDestination(it)
+            })
         }
-        BottomNavigation(state = state, onDestination = {
-            showSettings = false
-            showSavedMessages = false
-            channelDrawerOpen = false
-            membersOpen = false
-            onDestination(it)
-        })
+            }
+        }
     }
 }
 
@@ -1850,33 +1944,110 @@ private fun SpaceManagementSheet(
 
 @Composable
 private fun BottomNavigation(state: SpaceUiState, onDestination: (AppDestination) -> Unit) {
+    val haptics = LocalHapticFeedback.current
     val items = listOf(
         Triple(AppDestination.SPACES, "Spaces", Icons.Rounded.Home),
-        Triple(AppDestination.MESSAGES, "Messages", Icons.Rounded.ChatBubbleOutline),
+        Triple(AppDestination.MESSAGES, "Chats", Icons.Rounded.ChatBubbleOutline),
         Triple(AppDestination.NOTIFICATIONS, "Alerts", Icons.Rounded.Notifications),
         Triple(AppDestination.YOU, "You", Icons.Rounded.Person),
     )
-    NavigationBar(containerColor = Color(0xFF0D0B13), contentColor = SpacePalette.text) {
-        items.forEach { (destination, title, icon) ->
-            NavigationBarItem(
-                selected = state.destination == destination,
-                onClick = { onDestination(destination) },
-                icon = {
-                    if (destination == AppDestination.NOTIFICATIONS && state.notifications.any { !it.read }) {
-                        androidx.compose.material3.BadgedBox(badge = { Badge(containerColor = SpacePalette.crimson) }) {
-                            Icon(icon, contentDescription = title)
-                        }
-                    } else Icon(icon, contentDescription = title)
-                },
-                label = { Text(title, fontSize = 10.sp) },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = SpacePalette.accentBright,
-                    selectedTextColor = SpacePalette.accentBright,
-                    indicatorColor = SpacePalette.accent.copy(alpha = 0.17f),
-                    unselectedIconColor = SpacePalette.secondary,
-                    unselectedTextColor = SpacePalette.secondary,
+    val unreadAlerts = state.notifications.count { !it.read }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        SpacePalette.panel.mix(Color.White, if (SpacePalette.isLight) 0.35f else 0.04f),
+                        SpacePalette.panel,
+                        SpacePalette.panel.mix(Color.Black, 0.20f),
+                    ),
                 ),
             )
+            .drawWithContent {
+                drawContent()
+                drawLine(
+                    color = SpacePalette.accent.copy(alpha = 0.35f),
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width, 0f),
+                    strokeWidth = 1.dp.toPx(),
+                )
+                drawLine(
+                    color = Color.White.copy(alpha = if (SpacePalette.isLight) 0.45f else 0.08f),
+                    start = Offset(0f, 1.dp.toPx()),
+                    end = Offset(size.width, 1.dp.toPx()),
+                    strokeWidth = 1.dp.toPx(),
+                )
+            },
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items.forEach { (destination, title, icon) ->
+                val selected = state.destination == destination
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onDestination(destination)
+                        }
+                        .padding(vertical = 5.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .height(27.dp)
+                                .fillMaxWidth(0.72f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .then(
+                                    if (selected) {
+                                        Modifier
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    listOf(
+                                                        SpacePalette.accent.mix(Color.White, 0.30f),
+                                                        SpacePalette.accent,
+                                                        SpacePalette.accent.mix(Color.Black, 0.16f),
+                                                    ),
+                                                ),
+                                            )
+                                            .border(1.dp, SpacePalette.accent.mix(Color.White, 0.35f), RoundedCornerShape(9.dp))
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                        )
+                        Icon(
+                            icon,
+                            contentDescription = title,
+                            tint = if (selected) Color.White else SpacePalette.secondary,
+                            modifier = Modifier.size(19.dp),
+                        )
+                        if (destination == AppDestination.NOTIFICATIONS && unreadAlerts > 0) {
+                            CountBadge(
+                                count = unreadAlerts,
+                                mention = true,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 26.dp, y = (-5).dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        title,
+                        color = if (selected) SpacePalette.text else SpacePalette.secondary,
+                        fontSize = 9.sp,
+                        fontWeight = if (selected) FontWeight.Black else FontWeight.SemiBold,
+                        letterSpacing = 0.2.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }
@@ -1895,13 +2066,46 @@ private fun SpaceWelcome(
     LaunchedEffect(exploring) {
         if (exploring) onSearchPublicSpaces(query, category)
     }
-    Column(modifier = Modifier.fillMaxSize().background(SpacePalette.background)) {
+    Column(modifier = Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(56.dp).background(SpacePalette.panel).padding(horizontal = 16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            SpacePalette.panel.mix(Color.White, if (SpacePalette.isLight) 0.35f else 0.05f),
+                            SpacePalette.panel,
+                            SpacePalette.panel.mix(Color.Black, 0.14f),
+                        ),
+                    ),
+                )
+                .drawWithContent {
+                    drawContent()
+                    drawLine(
+                        color = SpacePalette.accent.copy(alpha = 0.30f),
+                        start = Offset(0f, size.height - 1.dp.toPx()),
+                        end = Offset(size.width, size.height - 1.dp.toPx()),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                    drawLine(
+                        color = Color.White.copy(alpha = if (SpacePalette.isLight) 0.5f else 0.07f),
+                        start = Offset(0f, 1.dp.toPx()),
+                        end = Offset(size.width, 1.dp.toPx()),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                }
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(if (exploring) "Explore Spaces" else "Home", color = SpacePalette.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.weight(1f))
+            Text(
+                if (exploring) "Explore Spaces" else "Home",
+                color = SpacePalette.text,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = (-0.2).sp,
+                modifier = Modifier.weight(1f),
+            )
             IconButton(onClick = {
                 exploring = !exploring
                 if (!exploring) {
@@ -1930,17 +2134,13 @@ private fun SpaceWelcome(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.padding(vertical = 8.dp)) {
                     items(listOf("All", "Gaming", "Music", "Education", "Science", "Entertainment", "Technology", "Art & Design", "Other")) { label ->
                         val selected = if (label == "All") category == null else category == label
-                        Text(
-                            label,
-                            color = if (selected) SpacePalette.text else SpacePalette.secondary,
-                            fontSize = 11.sp,
-                            modifier = Modifier
-                                .background(if (selected) SpacePalette.accent.copy(alpha = 0.26f) else SpacePalette.surface, RoundedCornerShape(9.dp))
-                                .clickable {
-                                    category = if (label == "All") null else label
-                                    onSearchPublicSpaces(query, category)
-                                }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                        AeroChip(
+                            text = label,
+                            selected = selected,
+                            onClick = {
+                                category = if (label == "All") null else label
+                                onSearchPublicSpaces(query, category)
+                            },
                         )
                     }
                 }
@@ -1962,16 +2162,34 @@ private fun SpaceWelcome(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("Good to see you, ${state.user?.displayName ?: state.user?.username ?: "traveler"}", color = SpacePalette.text, fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                Text("Pick a Space to jump into your channels.", color = SpacePalette.secondary, fontSize = 14.sp)
+                AeroScreenTitle(
+                    "Good to see you, ${state.user?.displayName ?: state.user?.username ?: "traveler"}",
+                    "Pick a Space to jump into your channels.",
+                )
                 if (state.spaces.isEmpty()) {
                     Box(
-                        modifier = Modifier.fillMaxWidth().weight(1f).background(SpacePalette.panel, RoundedCornerShape(18.dp)).clickable(onClick = onAddSpace).padding(20.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        SpacePalette.surfaceHover.copy(alpha = 0.55f),
+                                        SpacePalette.panel.copy(alpha = 0.92f),
+                                    ),
+                                ),
+                            )
+                            .border(1.dp, SpacePalette.glassBorder, RoundedCornerShape(20.dp))
+                            .clickable(onClick = onAddSpace)
+                            .padding(20.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Rounded.Explore, null, tint = SpacePalette.accent, modifier = Modifier.size(36.dp))
-                            Text("Create or join a Space", color = SpacePalette.text, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
+                            AeroTile(size = 56.dp, shape = RoundedCornerShape(18.dp)) {
+                                Icon(Icons.Rounded.Explore, null, tint = SpacePalette.accentBright, modifier = Modifier.size(26.dp))
+                            }
+                            Text("Create or join a Space", color = SpacePalette.text, fontWeight = FontWeight.Black, fontSize = 15.sp, modifier = Modifier.padding(top = 12.dp))
                             Text("Your communities will appear here.", color = SpacePalette.secondary, fontSize = 12.sp)
                         }
                     }
@@ -1982,21 +2200,43 @@ private fun SpaceWelcome(
                     ) {
                         items(state.spaces, key = { it.id }) { space ->
                             Row(
-                                modifier = Modifier.fillMaxWidth().background(SpacePalette.panel, RoundedCornerShape(14.dp)).clickable { onSelectSpace(space) }.padding(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                SpacePalette.surfaceHover.copy(alpha = 0.60f),
+                                                SpacePalette.panel.copy(alpha = 0.94f),
+                                            ),
+                                        ),
+                                    )
+                                    .border(1.dp, SpacePalette.border, RoundedCornerShape(16.dp))
+                                    .clickable { onSelectSpace(space) }
+                                    .padding(11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (!space.iconUrl.isNullOrBlank()) {
-                                    AsyncImage(space.iconUrl, space.name, modifier = Modifier.size(46.dp).background(SpacePalette.raised, CircleShape))
-                                } else {
-                                    Box(Modifier.size(46.dp).background(SpacePalette.raised, CircleShape), contentAlignment = Alignment.Center) {
-                                        Text(space.name.take(1).uppercase(), color = SpacePalette.accentBright, fontWeight = FontWeight.Bold)
+                                AeroTile(size = 48.dp, shape = RoundedCornerShape(14.dp)) {
+                                    if (!space.iconUrl.isNullOrBlank()) {
+                                        AsyncImage(
+                                            space.iconUrl,
+                                            space.name,
+                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Text(space.name.take(1).uppercase(), color = SpacePalette.accentBright, fontWeight = FontWeight.Black, fontSize = 17.sp)
                                     }
                                 }
                                 Column(Modifier.weight(1f).padding(start = 11.dp)) {
-                                    Text(space.name, color = SpacePalette.text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                    Text("Open channels", color = SpacePalette.secondary, fontSize = 11.sp)
+                                    Text(space.name, color = SpacePalette.text, fontSize = 14.5.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Open channels", color = SpacePalette.secondary, fontSize = 10.5.sp)
                                 }
-                                if (space.mentionCount > 0) Text("@${space.mentionCount}", color = SpacePalette.crimson, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                if (space.mentionCount > 0) {
+                                    CountBadge(count = space.mentionCount, mention = true)
+                                } else if (space.unreadCount > 0) {
+                                    Text("${space.unreadCount} new", color = SpacePalette.accentBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                         item { TextButtonLike("＋  Create or Join Space", onAddSpace) }
@@ -2010,7 +2250,21 @@ private fun SpaceWelcome(
 
 @Composable
 private fun PublicSpaceCard(space: PublicSpaceSummary, onJoin: () -> Unit) {
-    Column(Modifier.fillMaxWidth().background(SpacePalette.panel, RoundedCornerShape(14.dp))) {
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        SpacePalette.surfaceHover.copy(alpha = 0.60f),
+                        SpacePalette.panel.copy(alpha = 0.95f),
+                    ),
+                ),
+            )
+            .border(1.dp, SpacePalette.border, shape),
+    ) {
         if (!space.bannerUrl.isNullOrBlank()) {
             AsyncImage(
                 model = space.bannerUrl,
@@ -2020,20 +2274,28 @@ private fun PublicSpaceCard(space: PublicSpaceSummary, onJoin: () -> Unit) {
             )
         }
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (!space.iconUrl.isNullOrBlank()) {
-                AsyncImage(space.iconUrl, space.name, modifier = Modifier.size(44.dp).background(SpacePalette.raised, CircleShape))
-            } else {
-                Box(Modifier.size(44.dp).background(SpacePalette.raised, CircleShape), contentAlignment = Alignment.Center) {
-                    Text(space.name.take(1).uppercase(), color = SpacePalette.accentBright, fontWeight = FontWeight.Bold)
+            AeroTile(size = 44.dp, shape = RoundedCornerShape(13.dp)) {
+                if (!space.iconUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        space.iconUrl,
+                        space.name,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Text(space.name.take(1).uppercase(), color = SpacePalette.accentBright, fontWeight = FontWeight.Black)
                 }
             }
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                Text(space.name, color = SpacePalette.text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(space.name, color = SpacePalette.text, fontSize = 14.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${space.category} · ${space.memberCount} members · ${space.channelCount} channels", color = SpacePalette.secondary, fontSize = 10.sp)
             }
-            Button(onClick = onJoin, colors = ButtonDefaults.buttonColors(containerColor = SpacePalette.accent)) {
-                Text("Join")
-            }
+            FrutigerButton(
+                text = "Join",
+                onClick = onJoin,
+                height = 34.dp,
+                shape = RoundedCornerShape(10.dp),
+            )
         }
         if (space.description.isNotBlank()) {
             Text(space.description, color = SpacePalette.secondary, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp))
@@ -2067,12 +2329,79 @@ private fun ConversationList(
     var friendToManage by remember { mutableStateOf<SpaceUser?>(null) }
     var friendToRemove by remember { mutableStateOf<SpaceUser?>(null) }
     var nicknameDraft by remember { mutableStateOf("") }
-    Column(modifier = modifier.fillMaxSize().background(SpacePalette.background)) {
-        Row(Modifier.fillMaxWidth().height(56.dp).background(SpacePalette.panel).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (showRequests) "Requests" else if (showFriends) "Friends" else "Messages", color = SpacePalette.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1)
-            TextButtonLike("DMs", { showFriends = false; showRequests = false }, color = if (!showFriends && !showRequests) SpacePalette.accentBright else SpacePalette.secondary)
-            TextButtonLike("Friends", { showFriends = true; showRequests = false }, color = if (showFriends) SpacePalette.accentBright else SpacePalette.secondary)
-            TextButtonLike("Requests ${state.messageRequests.size}", { showFriends = false; showRequests = true }, color = if (showRequests) SpacePalette.accentBright else SpacePalette.secondary)
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        SpacePalette.panel.mix(Color.White, if (SpacePalette.isLight) 0.26f else 0.04f),
+                        SpacePalette.panel,
+                        SpacePalette.surface.copy(alpha = 0.98f),
+                    ),
+                ),
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            SpacePalette.panel.mix(Color.White, if (SpacePalette.isLight) 0.35f else 0.05f),
+                            SpacePalette.panel,
+                            SpacePalette.panel.mix(Color.Black, 0.14f),
+                        ),
+                    ),
+                )
+                .drawWithContent {
+                    drawContent()
+                    drawLine(
+                        color = SpacePalette.accent.copy(alpha = 0.30f),
+                        start = Offset(0f, size.height - 1.dp.toPx()),
+                        end = Offset(size.width, size.height - 1.dp.toPx()),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                }
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (showRequests) "Requests" else if (showFriends) "Friends" else "Messages",
+                color = SpacePalette.text,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Black,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+            )
+            FrutigerIconButton(
+                icon = Icons.Rounded.Search,
+                contentDescription = "Find people",
+                onClick = { showFriends = true; showRequests = false },
+                size = 38.dp,
+                iconSize = 19.dp,
+                tint = if (showFriends) SpacePalette.accentBright else SpacePalette.secondary,
+            )
+            FrutigerIconButton(
+                icon = Icons.Rounded.Add,
+                contentDescription = "Start a chat",
+                onClick = {
+                    showFriends = false
+                    showRequests = false
+                    showCreateGroup = true
+                },
+                size = 38.dp,
+                iconSize = 20.dp,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            AeroChip("Chats", selected = !showFriends && !showRequests, onClick = { showFriends = false; showRequests = false })
+            AeroChip("Friends", selected = showFriends, onClick = { showFriends = true; showRequests = false })
+            AeroChip("Requests ${state.messageRequests.size}", selected = showRequests, onClick = { showFriends = false; showRequests = true })
         }
         if (showRequests) {
             if (state.messageRequests.isEmpty()) {
@@ -2086,9 +2415,18 @@ private fun ConversationList(
                 ) {
                     items(state.messageRequests, key = { it.id }) { request ->
                         Column(
-                            Modifier.fillMaxWidth().background(SpacePalette.panel, RoundedCornerShape(13.dp)).padding(12.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(SpacePalette.surface.copy(alpha = 0.60f), SpacePalette.panel.copy(alpha = 0.95f)),
+                                    ),
+                                )
+                                .border(1.dp, SpacePalette.border, RoundedCornerShape(14.dp))
+                                .padding(12.dp),
                         ) {
-                            Text("@${request.username}", color = SpacePalette.accentBright, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("@${request.username}", color = SpacePalette.accentBright, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             Text(request.content, color = SpacePalette.text, fontSize = 13.sp, modifier = Modifier.padding(top = 5.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 5.dp)) {
                                 if (!request.decryptionError) {
@@ -2192,25 +2530,43 @@ private fun ConversationList(
             ) {
                 items(state.conversations, key = { it.roomId }) { conversation ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().clickable { onSelect(conversation) }.padding(horizontal = 8.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        SpacePalette.surfaceHover.copy(alpha = 0.55f),
+                                        SpacePalette.panel.copy(alpha = 0.94f),
+                                    ),
+                                ),
+                            )
+                            .border(1.dp, SpacePalette.border, RoundedCornerShape(15.dp))
+                            .clickable { onSelect(conversation) }
+                            .padding(horizontal = 9.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (!conversation.avatarUrl.isNullOrBlank()) {
-                            AsyncImage(conversation.avatarUrl, conversation.title, modifier = Modifier.size(46.dp).background(SpacePalette.raised, CircleShape))
-                        } else {
-                            Box(Modifier.size(46.dp).background(SpacePalette.raised, CircleShape), contentAlignment = Alignment.Center) {
-                                Text(conversation.title.take(1).uppercase(), color = SpacePalette.accentBright, fontWeight = FontWeight.Bold)
+                        AeroTile(size = 46.dp, shape = RoundedCornerShape(15.dp)) {
+                            if (!conversation.avatarUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    conversation.avatarUrl,
+                                    conversation.title,
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Text(conversation.title.take(1).uppercase(), color = SpacePalette.accentBright, fontWeight = FontWeight.Black)
                             }
                         }
                         Column(Modifier.weight(1f).padding(start = 11.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(conversation.title, color = SpacePalette.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(conversation.title, color = SpacePalette.text, fontSize = 14.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (conversation.online) Text("●", color = SpacePalette.success, fontSize = 9.sp)
                             }
                             Text(conversation.lastMessage ?: "Start a conversation", color = SpacePalette.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (conversation.unreadCount > 0) {
-                            Text(conversation.unreadCount.coerceAtMost(99).toString(), color = Color.White, fontSize = 10.sp, modifier = Modifier.background(SpacePalette.crimson, CircleShape).padding(horizontal = 7.dp, vertical = 3.dp))
+                            CountBadge(count = conversation.unreadCount)
                         }
                     }
                     }
@@ -2361,18 +2717,32 @@ private fun FriendRow(
     enabled: Boolean = true,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().background(SpacePalette.panel, RoundedCornerShape(12.dp)).padding(start = 11.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(13.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(SpacePalette.surface.copy(alpha = 0.55f), SpacePalette.panel.copy(alpha = 0.94f)),
+                ),
+            )
+            .border(1.dp, SpacePalette.border, RoundedCornerShape(13.dp))
+            .padding(start = 7.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (!user.avatarUrl.isNullOrBlank()) {
-            AsyncImage(user.avatarUrl, user.username, modifier = Modifier.size(36.dp).background(SpacePalette.raised, CircleShape))
-        } else {
-            Box(Modifier.size(36.dp).background(SpacePalette.raised, CircleShape), contentAlignment = Alignment.Center) {
-                Text((user.displayName ?: user.username).take(1).uppercase(), color = SpacePalette.accentBright, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        AeroTile(size = 36.dp, shape = RoundedCornerShape(12.dp)) {
+            if (!user.avatarUrl.isNullOrBlank()) {
+                AsyncImage(
+                    user.avatarUrl,
+                    user.username,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Text((user.displayName ?: user.username).take(1).uppercase(), color = SpacePalette.accentBright, fontSize = 12.sp, fontWeight = FontWeight.Black)
             }
         }
         Column(Modifier.weight(1f).padding(start = 9.dp)) {
-            Text(user.nickname?.takeIf { it.isNotBlank() } ?: user.displayName ?: user.username, color = SpacePalette.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(user.nickname?.takeIf { it.isNotBlank() } ?: user.displayName ?: user.username, color = SpacePalette.text, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("@${user.username}", color = SpacePalette.secondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (secondaryAction != null && onSecondaryAction != null) {
@@ -2392,14 +2762,42 @@ private fun NotificationList(
 ) {
     var mentionsOnly by remember { mutableStateOf(false) }
     val visibleNotifications = notifications.filter { !mentionsOnly || it.type.equals("mention", true) }
-    Column(modifier = Modifier.fillMaxSize().background(SpacePalette.background)) {
-        Row(Modifier.fillMaxWidth().height(56.dp).background(SpacePalette.panel).padding(horizontal = 17.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Notifications", color = SpacePalette.text, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            SpacePalette.panel.mix(Color.White, if (SpacePalette.isLight) 0.35f else 0.05f),
+                            SpacePalette.panel,
+                            SpacePalette.panel.mix(Color.Black, 0.14f),
+                        ),
+                    ),
+                )
+                .drawWithContent {
+                    drawContent()
+                    drawLine(
+                        color = SpacePalette.accent.copy(alpha = 0.30f),
+                        start = Offset(0f, size.height - 1.dp.toPx()),
+                        end = Offset(size.width, size.height - 1.dp.toPx()),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                }
+                .padding(horizontal = 17.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Notifications", color = SpacePalette.text, fontSize = 19.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
             TextButtonLike("Mark all read", { onRead(null) })
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(false to "All", true to "Mentions").forEach { (mentions, label) ->
-                TextButtonLike(label, { mentionsOnly = mentions }, color = if (mentionsOnly == mentions) SpacePalette.accentBright else SpacePalette.secondary)
+                AeroChip(
+                    text = label,
+                    selected = mentionsOnly == mentions,
+                    onClick = { mentionsOnly = mentions },
+                )
             }
         }
         if (visibleNotifications.isEmpty()) {
@@ -2408,10 +2806,29 @@ private fun NotificationList(
             LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp)) {
                 items(visibleNotifications, key = { it.id }) { item ->
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).background(if (item.read) SpacePalette.panel else SpacePalette.raised, RoundedCornerShape(13.dp)).clickable { onOpen(item) }.padding(13.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                Brush.verticalGradient(
+                                    if (item.read) {
+                                        listOf(SpacePalette.surface.copy(alpha = 0.55f), SpacePalette.panel.copy(alpha = 0.92f))
+                                    } else {
+                                        listOf(SpacePalette.accent.copy(alpha = 0.20f), SpacePalette.panel.copy(alpha = 0.95f))
+                                    },
+                                ),
+                            )
+                            .border(
+                                1.dp,
+                                if (item.read) SpacePalette.border else SpacePalette.accent.copy(alpha = 0.45f),
+                                RoundedCornerShape(14.dp),
+                            )
+                            .clickable { onOpen(item) }
+                            .padding(13.dp),
                     ) {
-                        Text(item.title, color = SpacePalette.text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                        Text(item.body, color = SpacePalette.secondary, fontSize = 12.sp)
+                        Text(item.title, color = SpacePalette.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(item.body, color = SpacePalette.secondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -2453,12 +2870,50 @@ private fun ProfileScreen(
     }
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { avatarUri = it }
     val bannerPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { bannerUri = it }
-    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).background(SpacePalette.background)) {
-        Row(Modifier.fillMaxWidth().height(56.dp).background(SpacePalette.panel).padding(horizontal = 17.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("You", color = SpacePalette.text, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            SpacePalette.panel.mix(Color.White, if (SpacePalette.isLight) 0.35f else 0.05f),
+                            SpacePalette.panel,
+                            SpacePalette.panel.mix(Color.Black, 0.14f),
+                        ),
+                    ),
+                )
+                .drawWithContent {
+                    drawContent()
+                    drawLine(
+                        color = SpacePalette.accent.copy(alpha = 0.30f),
+                        start = Offset(0f, size.height - 1.dp.toPx()),
+                        end = Offset(size.width, size.height - 1.dp.toPx()),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                }
+                .padding(horizontal = 17.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("You", color = SpacePalette.text, fontSize = 19.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
             IconButton(onClick = onOpenSettings) { Icon(Icons.Rounded.Settings, "Settings", tint = SpacePalette.accentBright) }
         }
-        Column(Modifier.fillMaxWidth().padding(16.dp).background(SpacePalette.panel, RoundedCornerShape(20.dp))) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            SpacePalette.surfaceHover.copy(alpha = 0.55f),
+                            SpacePalette.panel.copy(alpha = 0.96f),
+                        ),
+                    ),
+                )
+                .border(1.dp, SpacePalette.border, RoundedCornerShape(20.dp)),
+        ) {
             if (!user?.bannerUrl.isNullOrBlank()) {
                 AsyncImage(user?.bannerUrl, null, modifier = Modifier.fillMaxWidth().height(112.dp), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
             } else {
@@ -2479,15 +2934,29 @@ private fun ProfileScreen(
                 )
             }
             Row(Modifier.fillMaxWidth().padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (!user?.avatarUrl.isNullOrBlank()) {
-                    AsyncImage(user?.avatarUrl, null, modifier = Modifier.size(62.dp).background(SpacePalette.raised, CircleShape))
-                } else {
-                    Box(Modifier.size(62.dp).background(SpacePalette.raised, CircleShape), contentAlignment = Alignment.Center) {
-                        Text(user?.username?.take(1)?.uppercase() ?: "S", color = SpacePalette.accentBright, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    SpacePalette.accent.mix(Color.White, 0.30f),
+                                    SpacePalette.accent.mix(Color.Black, 0.24f),
+                                ),
+                            ),
+                        )
+                        .border(2.dp, Color.White.copy(alpha = 0.30f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (!user?.avatarUrl.isNullOrBlank()) {
+                        AsyncImage(user?.avatarUrl, null, modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                    } else {
+                        Text(user?.username?.take(1)?.uppercase() ?: "S", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Black)
                     }
                 }
                 Column(Modifier.padding(start = 12.dp)) {
-                    Text(user?.displayName ?: user?.username ?: "Space user", color = SpacePalette.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(user?.displayName ?: user?.username ?: "Space user", color = SpacePalette.text, fontSize = 18.sp, fontWeight = FontWeight.Black)
                     Text("@${user?.username ?: "username"}", color = SpacePalette.secondary, fontSize = 13.sp)
                 }
             }
@@ -2742,13 +3211,34 @@ private fun SavedMessagesScreen(
     onBack: () -> Unit,
     onRemove: (String, String) -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().background(SpacePalette.background)) {
+    Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().height(56.dp).background(SpacePalette.panel).padding(horizontal = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            SpacePalette.panel.mix(Color.White, if (SpacePalette.isLight) 0.35f else 0.05f),
+                            SpacePalette.panel,
+                            SpacePalette.panel.mix(Color.Black, 0.14f),
+                        ),
+                    ),
+                )
+                .drawWithContent {
+                    drawContent()
+                    drawLine(
+                        color = SpacePalette.accent.copy(alpha = 0.30f),
+                        start = Offset(0f, size.height - 1.dp.toPx()),
+                        end = Offset(size.width, size.height - 1.dp.toPx()),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                }
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TextButtonLike("Back", onBack)
-            Text("Saved messages", color = SpacePalette.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text("Saved messages", color = SpacePalette.text, fontSize = 17.sp, fontWeight = FontWeight.Black)
         }
         if (messages.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2760,10 +3250,21 @@ private fun SavedMessagesScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(messages, key = { it.id.ifBlank { it.messageId } }) { saved ->
-                    Surface(color = SpacePalette.panel, shape = RoundedCornerShape(13.dp)) {
-                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(SpacePalette.surface.copy(alpha = 0.58f), SpacePalette.panel.copy(alpha = 0.95f)),
+                                ),
+                            )
+                            .border(1.dp, SpacePalette.border, RoundedCornerShape(14.dp))
+                            .padding(12.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(saved.roomLabel, color = SpacePalette.accentBright, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text(saved.roomLabel, color = SpacePalette.accentBright, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 Text("From ${saved.senderName}", color = SpacePalette.secondary, fontSize = 11.sp)
                                 Text(saved.preview, color = SpacePalette.text, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
                             }
@@ -2781,12 +3282,22 @@ private fun SavedMessagesScreen(
 @Composable
 private fun ProfileAction(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().background(SpacePalette.panel, RoundedCornerShape(13.dp)).clickable(onClick = onClick).padding(13.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(SpacePalette.surfaceHover.copy(alpha = 0.55f), SpacePalette.panel.copy(alpha = 0.94f)),
+                ),
+            )
+            .border(1.dp, SpacePalette.border, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, tint = SpacePalette.accentBright)
         Column(Modifier.padding(start = 12.dp)) {
-            Text(title, color = SpacePalette.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(title, color = SpacePalette.text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             Text(subtitle, color = SpacePalette.secondary, fontSize = 11.sp)
         }
     }
@@ -3077,10 +3588,24 @@ private fun MembersDrawer(
     var pendingBlock by remember { mutableStateOf<SpaceUser?>(null) }
     var pendingModeration by remember { mutableStateOf<Pair<SpaceUser, String>?>(null) }
     Column(
-        modifier = Modifier.fillMaxHeight().width(285.dp).background(SpacePalette.panel).padding(horizontal = 12.dp),
+        modifier = Modifier
+            .fillMaxHeight()
+            .width(300.dp)
+            .background(
+                Brush.horizontalGradient(
+                    listOf(
+                        SpacePalette.panel.mix(Color.White, if (SpacePalette.isLight) 0.28f else 0.04f),
+                        SpacePalette.panel,
+                        SpacePalette.surface.copy(alpha = 0.97f),
+                    ),
+                ),
+            )
+            .border(1.dp, SpacePalette.glassBorder, RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp))
+            .clip(RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp))
+            .padding(horizontal = 12.dp),
     ) {
-        Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Members · ${members.size}", color = SpacePalette.text, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth().height(58.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Members · ${members.size}", color = SpacePalette.text, fontWeight = FontWeight.Black, fontSize = 16.sp, modifier = Modifier.weight(1f))
             TextButtonLike("Close", onClose)
         }
         val online = members.filter { it.status != "offline" }
@@ -3329,13 +3854,41 @@ private fun ActiveVoiceStrip(call: ActiveVoiceSummary, onExpand: () -> Unit, onM
         }
     }
     Row(
-        modifier = Modifier.fillMaxWidth().background(Color(0xFF191325)).clickable(onClick = onExpand).padding(horizontal = 10.dp, vertical = 7.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        SpacePalette.surfaceHover.mix(Color.White, 0.10f),
+                        SpacePalette.surface,
+                        SpacePalette.panel,
+                    ),
+                ),
+            )
+            .drawWithContent {
+                drawContent()
+                drawLine(
+                    color = SpacePalette.accent,
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width, 0f),
+                    strokeWidth = 2.dp.toPx(),
+                )
+            }
+            .clickable(onClick = onExpand)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(if (call.isCall) Icons.Rounded.VideoCall else Icons.Rounded.VolumeUp, null, tint = SpacePalette.success)
+        AeroTile(size = 34.dp, shape = RoundedCornerShape(10.dp)) {
+            Icon(
+                if (call.isCall) Icons.Rounded.VideoCall else Icons.Rounded.VolumeUp,
+                null,
+                tint = SpacePalette.success,
+                modifier = Modifier.size(18.dp),
+            )
+        }
         Column(Modifier.weight(1f).padding(start = 9.dp)) {
-            Text(call.title, color = SpacePalette.text, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${call.participants.size} connected · ${elapsed(call.startedAt, now)}", color = SpacePalette.success, fontSize = 10.sp)
+            Text(call.title, color = SpacePalette.text, fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${call.participants.size} connected · ${elapsed(call.startedAt, now)}", color = SpacePalette.success, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
         }
         IconButton(onClick = onMute, modifier = Modifier.size(38.dp)) {
             Icon(if (call.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, "Mute toggle", tint = SpacePalette.text, modifier = Modifier.size(19.dp))
@@ -3359,7 +3912,18 @@ private fun ActiveCallOverlay(
     onLeaveVoice: () -> Unit,
 ) {
     Column(
-        modifier = Modifier.fillMaxSize().background(Color(0xFF09070E)).padding(18.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        SpacePalette.background.mix(Color.Black, 0.50f),
+                        SpacePalette.panel.mix(Color.Black, 0.34f),
+                        SpacePalette.background.mix(Color.Black, 0.62f),
+                    ),
+                ),
+            )
+            .padding(18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -3476,7 +4040,18 @@ private fun CallControl(label: String, icon: androidx.compose.ui.graphics.vector
 @Composable
 private fun IncomingCallOverlay(call: IncomingCallSummary, onAccept: () -> Unit, onDecline: () -> Unit) {
     Column(
-        modifier = Modifier.fillMaxSize().background(Color(0xEE08070D)).padding(horizontal = 24.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        SpacePalette.background.mix(Color.Black, 0.45f),
+                        SpacePalette.panel.mix(Color.Black, 0.30f),
+                        SpacePalette.background.mix(Color.Black, 0.60f),
+                    ),
+                ),
+            )
+            .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

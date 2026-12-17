@@ -1,10 +1,11 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
 export interface Note {
-  type: 'update' | 'done' | 'info' | 'claim';
+  type: 'update' | 'done' | 'info' | 'claim' | 'reply';
   content: string;
   author: string;
   timestamp: Date;
+  mediaUrls?: string[];
 }
 
 export interface ITicket extends Document {
@@ -28,10 +29,11 @@ export interface ITicket extends Document {
 }
 
 const NoteSchema = new Schema({
-  type: { type: String, enum: ['update', 'done', 'info', 'claim'], required: true },
+  type: { type: String, enum: ['update', 'done', 'info', 'claim', 'reply'], required: true },
   content: { type: String, required: true },
   author: { type: String, required: true },
-  timestamp: { type: Date, default: Date.now }
+  timestamp: { type: Date, default: Date.now },
+  mediaUrls: [{ type: String }]
 });
 
 const TicketSchema = new Schema({

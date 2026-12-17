@@ -3,10 +3,11 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Shield, LogOut, CheckCircle, MessageSquare, Calendar, Tag, FileText, X, Trash2, RotateCcw } from 'lucide-react';
 
 interface Note {
-  type: 'update' | 'done' | 'info' | 'claim';
+  type: 'update' | 'done' | 'info' | 'claim' | 'reply';
   content: string;
   author: string;
   timestamp: string;
+  mediaUrls?: string[];
 }
 
 interface Ticket {

@@ -133,6 +133,71 @@ router.get('/:id', requireAuth, async (req: any, res: any) => {
   }
 });
 
+router.post('/:id/replies', requireAuth, upload.array('media', 5), async (req: any, res: any) => {
+  try {
+    const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
+    const mediaUrls = req.files
+      ? (req.files as Express.Multer.File[]).map(file => `/uploads/tickets/${file.filename}`)
+      : [];
+    if (!content && mediaUrls.length === 0) {
+      return res.status(400).json({ ok: false, message: 'Write a reply or attach a file.' });
+    }
+    if (content.length > 5000) {
+      return res.status(400).json({ ok: false, message: 'Replies must be 5,000 characters or fewer.' });
+    }
+
+    const ticket = await Ticket.findById(req.params.id);
+    if (!ticket) return res.status(404).json({ ok: false, message: 'Ticket not found' });
+    if (ticket.userId !== req.user.userId) {
+      return res.status(403).json({ ok: false, message: 'You can only reply to your own tickets.' });
+    }
+    if (ticket.inTrash || ticket.status === 'done' || ticket.status === 'closed') {
+      return res.status(409).json({ ok: false, message: 'Reopen this ticket before replying.' });
+    }
+
+    ticket.notes.push({
+      type: 'reply',
+      content,
+      author: req.user.username || ticket.username,
+      timestamp: new Date(),
+      mediaUrls,
+    });
+    await ticket.save();
+    return res.json({ ok: true, ticket });
+  } catch (error) {
+    console.error('Failed to add customer ticket reply:', error);
+    return res.status(500).json({ ok: false, message: 'Failed to send reply' });
+  }
+});
+
+router.post('/:id/reopen', requireAuth, async (req: any, res: any) => {
+  try {
+    const ticket = await Ticket.findById(req.params.id);
+    if (!ticket) return res.status(404).json({ ok: false, message: 'Ticket not found' });
+    if (ticket.userId !== req.user.userId) {
+      return res.status(403).json({ ok: false, message: 'You can only reopen your own tickets.' });
+    }
+    if (ticket.status !== 'done' && ticket.status !== 'closed' && !ticket.inTrash) {
+      return res.status(409).json({ ok: false, message: 'This ticket is already active.' });
+    }
+
+    ticket.status = 'open';
+    ticket.inTrash = false;
+    ticket.trashDate = undefined;
+    ticket.notes.push({
+      type: 'reply',
+      content: 'Ticket reopened by the customer.',
+      author: req.user.username || ticket.username,
+      timestamp: new Date(),
+    });
+    await ticket.save();
+    return res.json({ ok: true, ticket });
+  } catch (error) {
+    console.error('Failed to reopen customer ticket:', error);
+    return res.status(500).json({ ok: false, message: 'Failed to reopen ticket' });
+  }
+});
+
 // Search or track ticket by ID or User ID
 router.post('/track', async (req: any, res: any) => {
   try {

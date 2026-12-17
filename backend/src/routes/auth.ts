@@ -2703,6 +2703,7 @@ router.post('/user/note', requireAuth, async (req: any, res: any) => {
     const emoji = typeof body.emoji === 'string' ? body.emoji.trim().slice(0, 16) : '';
     const gif = typeof body.gif === 'string' ? body.gif.trim().slice(0, 2048) : '';
     const duration = body.duration;
+    const existingSong = currentUser.note?.song;
 
     let customEmoji: { name: string; url: string; animated?: boolean; spaceId?: string; spaceName?: string } | undefined;
     if (body.customEmoji && typeof body.customEmoji === 'object') {
@@ -2723,7 +2724,7 @@ router.post('/user/note', requireAuth, async (req: any, res: any) => {
       return res.status(400).json({ ok: false, message: 'Choose a valid note duration.' });
     }
 
-    if (!text && !emoji && !customEmoji && !gif) {
+    if (!text && !emoji && !customEmoji && !gif && !existingSong) {
       return res.status(400).json({ ok: false, message: 'Add text, an emoji, or a GIF to your note.' });
     }
 
@@ -2737,6 +2738,7 @@ router.post('/user/note', requireAuth, async (req: any, res: any) => {
       emoji,
       customEmoji,
       gif,
+      song: existingSong,
       duration,
       customDurationMinutes: duration === 'custom' ? Math.round(Number(body.customDurationMinutes)) : undefined,
       createdAt: new Date(),

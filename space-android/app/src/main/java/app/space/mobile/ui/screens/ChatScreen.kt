@@ -7,6 +7,7 @@ import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
@@ -51,6 +52,8 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
@@ -67,6 +70,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -92,11 +97,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
@@ -136,7 +146,10 @@ import app.space.mobile.ui.SpaceThreadSummary
 import app.space.mobile.ui.SpaceUser
 import app.space.mobile.ui.components.EmojiPickerSheet
 import app.space.mobile.ui.components.VoiceRecorderController
+import app.space.mobile.ui.theme.AeroTile
+import app.space.mobile.ui.theme.FrutigerIconButton
 import app.space.mobile.ui.theme.SpacePalette
+import app.space.mobile.ui.theme.mix
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -175,6 +188,8 @@ fun ChatScreen(
     onSetGroupNickname: (String, String, String) -> Unit,
     onLeaveGroup: (String) -> Unit,
     onClearPendingMessageDraft: () -> Unit,
+    onBrowseSpaces: () -> Unit = {},
+    onCloseConversation: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -205,6 +220,7 @@ fun ChatScreen(
     var showThreadList by remember { mutableStateOf(false) }
     var pendingThreadDelete by remember { mutableStateOf<SpaceThreadSummary?>(null) }
     var showGroupManagement by remember { mutableStateOf(false) }
+    var showHeaderMenu by remember { mutableStateOf(false) }
     var showForumPostDialog by remember { mutableStateOf(false) }
     var forumPostTitle by remember { mutableStateOf("") }
     var forumPostTags by remember { mutableStateOf(emptySet<String>()) }
@@ -262,60 +278,145 @@ fun ChatScreen(
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SpacePalette.background)
-            .imePadding(),
+        modifier = Modifier.fillMaxSize(),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(58.dp)
-                .background(SpacePalette.panel)
-                .padding(horizontal = 12.dp),
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            SpacePalette.panel.mix(Color.White, if (SpacePalette.isLight) 0.35f else 0.05f),
+                            SpacePalette.panel,
+                            SpacePalette.panel.mix(Color.Black, 0.14f),
+                        ),
+                    ),
+                )
+                .drawWithContent {
+                    drawContent()
+                    drawLine(
+                        color = SpacePalette.accent.copy(alpha = 0.30f),
+                        start = Offset(0f, size.height - 1.dp.toPx()),
+                        end = Offset(size.width, size.height - 1.dp.toPx()),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                    drawLine(
+                        color = Color.White.copy(alpha = if (SpacePalette.isLight) 0.5f else 0.07f),
+                        start = Offset(0f, 1.dp.toPx()),
+                        end = Offset(size.width, 1.dp.toPx()),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                }
+                .padding(start = 6.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = if (state.selectedThreadId != null) onCloseThread else onOpenChannelDrawer) {
+            val inThread = state.selectedThreadId != null
+            val directMessage = state.selectedSpaceId == null && state.selectedRoomId != null
+            FrutigerIconButton(
+                icon = if (inThread || directMessage) Icons.Rounded.ArrowBack else Icons.Rounded.Menu,
+                contentDescription = if (inThread) "Back to channel" else if (directMessage) "Back to messages" else "Channels",
+                onClick = when {
+                    inThread -> onCloseThread
+                    directMessage -> onCloseConversation
+                    else -> onOpenChannelDrawer
+                },
+                size = 40.dp,
+                iconSize = 21.dp,
+            )
+            AeroTile(size = 30.dp, shape = RoundedCornerShape(9.dp)) {
                 Icon(
-                    if (state.selectedThreadId != null) Icons.Rounded.ArrowBack else Icons.Rounded.Tag,
-                    contentDescription = if (state.selectedThreadId != null) "Back to channel" else "Channels",
-                    tint = SpacePalette.secondary,
+                    when (selectedChannel?.kind?.lowercase()) {
+                        "voice" -> Icons.Rounded.VolumeUp
+                        "forum" -> Icons.Rounded.Forum
+                        else -> Icons.Rounded.Tag
+                    },
+                    contentDescription = null,
+                    tint = SpacePalette.accentBright,
+                    modifier = Modifier.size(15.dp),
                 )
             }
-            Column(modifier = Modifier.weight(1f).clickable(onClick = onOpenChannelDrawer)) {
-                Text(channelTitle, color = SpacePalette.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.width(8.dp))
+            Column(
+                modifier = Modifier.weight(1f).clickable(onClick = onOpenChannelDrawer).padding(vertical = 8.dp),
+            ) {
+                Text(channelTitle, color = SpacePalette.text, fontSize = 15.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    if (state.socketConnected) "Space · Connected" else "Space · Reconnecting",
+                    if (state.socketConnected) "Connected" else "Reconnecting…",
                     color = if (state.socketConnected) SpacePalette.success else SpacePalette.warning,
-                    fontSize = 10.sp,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
-            IconButton(onClick = { onStartCall("audio") }, enabled = state.selectedRoomId != null) {
-                Icon(Icons.Rounded.Call, contentDescription = "Start call", tint = SpacePalette.accentBright)
-            }
-            IconButton(onClick = { onStartCall("video") }, enabled = state.selectedRoomId != null) {
-                Icon(Icons.Rounded.VideoCall, contentDescription = "Start video call", tint = SpacePalette.accentBright)
-            }
-            IconButton(onClick = onOpenMembers) {
-                Icon(Icons.Rounded.Groups, contentDescription = "Members", tint = SpacePalette.secondary)
-            }
-            if (activeGroup != null) {
-                IconButton(onClick = { showGroupManagement = true }) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "Group settings", tint = SpacePalette.secondary)
-                }
-            }
-            if (canOpenThreads) {
-                IconButton(onClick = { showThreadList = true }) {
-                    Icon(Icons.Rounded.Forum, contentDescription = "Threads", tint = SpacePalette.secondary)
-                }
-            }
-            if (selectedChannel?.kind?.equals("forum", ignoreCase = true) == true) {
-                IconButton(onClick = {
-                    forumPostTitle = ""
-                    forumPostTags = emptySet()
-                    showForumPostDialog = true
-                }) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Create forum post", tint = SpacePalette.accentBright)
+            FrutigerIconButton(
+                icon = Icons.Rounded.Call,
+                contentDescription = "Start call",
+                onClick = { onStartCall("audio") },
+                enabled = state.selectedRoomId != null,
+                tint = SpacePalette.accentBright,
+                size = 38.dp,
+                iconSize = 19.dp,
+            )
+            FrutigerIconButton(
+                icon = Icons.Rounded.VideoCall,
+                contentDescription = "Start video call",
+                onClick = { onStartCall("video") },
+                enabled = state.selectedRoomId != null,
+                tint = SpacePalette.accentBright,
+                size = 38.dp,
+                iconSize = 20.dp,
+            )
+            Box {
+                FrutigerIconButton(
+                    icon = Icons.Rounded.MoreVert,
+                    contentDescription = "More actions",
+                    onClick = { showHeaderMenu = true },
+                    size = 38.dp,
+                    iconSize = 20.dp,
+                )
+                DropdownMenu(
+                    expanded = showHeaderMenu,
+                    onDismissRequest = { showHeaderMenu = false },
+                    containerColor = SpacePalette.panel,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Members", color = SpacePalette.text, fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Rounded.Groups, null, tint = SpacePalette.secondary, modifier = Modifier.size(18.dp)) },
+                        onClick = { showHeaderMenu = false; onOpenMembers() },
+                    )
+                    if (canOpenThreads) {
+                        DropdownMenuItem(
+                            text = { Text("Threads", color = SpacePalette.text, fontSize = 13.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.Forum, null, tint = SpacePalette.secondary, modifier = Modifier.size(18.dp)) },
+                            onClick = { showHeaderMenu = false; showThreadList = true },
+                        )
+                    }
+                    if (selectedChannel?.kind?.equals("forum", ignoreCase = true) == true) {
+                        DropdownMenuItem(
+                            text = { Text("New forum post", color = SpacePalette.text, fontSize = 13.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.Add, null, tint = SpacePalette.accentBright, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                showHeaderMenu = false
+                                forumPostTitle = ""
+                                forumPostTags = emptySet()
+                                showForumPostDialog = true
+                            },
+                        )
+                    }
+                    if (activeGroup != null) {
+                        DropdownMenuItem(
+                            text = { Text("Group settings", color = SpacePalette.text, fontSize = 13.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.MoreHoriz, null, tint = SpacePalette.secondary, modifier = Modifier.size(18.dp)) },
+                            onClick = { showHeaderMenu = false; showGroupManagement = true },
+                        )
+                    }
+                    if (state.selectedSpaceId != null) {
+                        DropdownMenuItem(
+                            text = { Text("Switch Space", color = SpacePalette.text, fontSize = 13.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.Home, null, tint = SpacePalette.secondary, modifier = Modifier.size(18.dp)) },
+                            onClick = { showHeaderMenu = false; onBrowseSpaces() },
+                        )
+                    }
                 }
             }
         }
@@ -325,7 +426,7 @@ fun ChatScreen(
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 state = listState,
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(if (compactMessages) 0.dp else 3.dp),
             ) {
                 itemsIndexed(state.messages, key = { _, message -> message.id }) { index, message ->
@@ -354,7 +455,20 @@ fun ChatScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(SpacePalette.raised)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(SpacePalette.surfaceHover, SpacePalette.panel),
+                        ),
+                    )
+                    .drawWithContent {
+                        drawContent()
+                        drawLine(
+                            color = SpacePalette.accent,
+                            start = Offset(0f, 0f),
+                            end = Offset(0f, size.height),
+                            strokeWidth = 3.dp.toPx(),
+                        )
+                    }
                     .padding(start = 14.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -365,7 +479,7 @@ fun ChatScreen(
                     Text(reply.text, color = SpacePalette.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 IconButton(onClick = { onReply(null) }) {
-                    Icon(Icons.Rounded.Close, "Cancel reply", tint = SpacePalette.secondary)
+                    Icon(Icons.Rounded.Close, "Cancel reply", tint = SpacePalette.secondary, modifier = Modifier.size(17.dp))
                 }
             }
         }
@@ -400,7 +514,7 @@ fun ChatScreen(
                     "${state.typingUsers.take(2).joinToString()} ${if (state.typingUsers.size == 1) "is" else "are"} typing…",
                     color = SpacePalette.secondary,
                     fontSize = 10.sp,
-                    modifier = Modifier.fillMaxWidth().background(SpacePalette.background).padding(horizontal = 16.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
             Composer(
@@ -817,10 +931,13 @@ private fun EmptyChat(onOpenChannels: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(Icons.Rounded.Tag, null, tint = SpacePalette.accent, modifier = Modifier.size(42.dp))
-        Spacer(Modifier.height(12.dp))
-        Text("Choose a channel", color = SpacePalette.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-        Text("Open your Space list to jump into a conversation.", color = SpacePalette.secondary, fontSize = 13.sp)
+        AeroTile(size = 64.dp, shape = RoundedCornerShape(20.dp)) {
+            Icon(Icons.Rounded.Tag, null, tint = SpacePalette.accentBright, modifier = Modifier.size(28.dp))
+        }
+        Spacer(Modifier.height(14.dp))
+        Text("Choose a channel", color = SpacePalette.text, fontWeight = FontWeight.Black, fontSize = 18.sp)
+        Spacer(Modifier.height(3.dp))
+        Text("Open your Space list to jump into a conversation.", color = SpacePalette.secondary, fontSize = 12.sp)
     }
 }
 
@@ -1063,9 +1180,26 @@ private fun DateDivider(timestamp: Long) {
         modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.weight(1f).height(1.dp).background(SpacePalette.border))
-        Text(label, color = SpacePalette.secondary, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 10.dp))
-        Box(Modifier.weight(1f).height(1.dp).background(SpacePalette.border))
+        Box(
+            Modifier.weight(1f).height(1.dp).background(
+                Brush.horizontalGradient(listOf(Color.Transparent, SpacePalette.border)),
+            ),
+        )
+        Box(
+            modifier = Modifier
+                .padding(horizontal = 8.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(SpacePalette.panel.copy(alpha = 0.72f))
+                .border(1.dp, SpacePalette.border.copy(alpha = 0.8f), RoundedCornerShape(999.dp))
+                .padding(horizontal = 9.dp, vertical = 3.dp),
+        ) {
+            Text(label, color = SpacePalette.secondary, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+        }
+        Box(
+            Modifier.weight(1f).height(1.dp).background(
+                Brush.horizontalGradient(listOf(SpacePalette.border, Color.Transparent)),
+            ),
+        )
     }
 }
 
@@ -1085,6 +1219,7 @@ private fun MessageItem(
     var horizontalDistance by remember(message.id) { mutableFloatStateOf(0f) }
     var playGif by remember(message.id) { mutableStateOf(false) }
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1104,28 +1239,47 @@ private fun MessageItem(
                     onDragCancel = { horizontalDistance = 0f },
                 )
             }
-            .padding(top = if (grouped) 1.dp else 10.dp, bottom = 2.dp),
+            .padding(top = if (grouped) 1.dp else 12.dp, bottom = 1.dp),
         verticalAlignment = Alignment.Top,
     ) {
         if (grouped) {
-            Spacer(Modifier.width(38.dp))
+            Spacer(Modifier.width(40.dp))
         } else {
-            Avatar(url = message.senderAvatar, name = message.senderName, size = 32.dp)
-            Spacer(Modifier.width(9.dp))
+            Avatar(url = message.senderAvatar, name = message.senderName, size = 34.dp)
+            Spacer(Modifier.width(8.dp))
         }
         Column(
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (ownMessage) SpacePalette.accent.copy(alpha = 0.055f) else Color.Transparent)
-                .combinedMessagePress(onLongPress)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    if (ownMessage) {
+                        Brush.verticalGradient(
+                            listOf(
+                                SpacePalette.accent.copy(alpha = 0.11f),
+                                SpacePalette.accent.copy(alpha = 0.04f),
+                            ),
+                        )
+                    } else {
+                        Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+                    },
+                )
+                .combinedMessagePress {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPress()
+                }
+                .padding(horizontal = 9.dp, vertical = 5.dp),
         ) {
             if (!grouped) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(message.senderName, color = if (ownMessage) SpacePalette.accentBright else SpacePalette.text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        message.senderName,
+                        color = if (ownMessage) SpacePalette.accentBright else SpacePalette.text,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Black,
+                    )
                     Spacer(Modifier.width(7.dp))
-                    Text(SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(message.timestamp)), color = SpacePalette.secondary.copy(alpha = 0.75f), fontSize = 10.sp)
+                    Text(SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(message.timestamp)), color = SpacePalette.secondary.copy(alpha = 0.75f), fontSize = 9.5.sp)
                     if (message.edited) Text("  edited", color = SpacePalette.secondary, fontSize = 9.sp)
                 }
             }
@@ -1145,9 +1299,9 @@ private fun MessageItem(
                     Text(
                         richText.first,
                         inlineContent = richText.second,
-                        color = SpacePalette.text.copy(alpha = 0.94f),
-                        fontSize = 14.sp,
-                        lineHeight = 19.sp,
+                        color = SpacePalette.text.copy(alpha = 0.95f),
+                        fontSize = 14.5.sp,
+                        lineHeight = 20.sp,
                     )
                 }
                 message.attachments.forEach { media ->
@@ -1213,15 +1367,28 @@ private fun Modifier.combinedMessagePress(onLongPress: () -> Unit): Modifier =
 private fun ReactionChip(reaction: ReactionSummary, onClick: () -> Unit) {
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (reaction.reactedByMe) SpacePalette.accent.copy(alpha = 0.2f) else SpacePalette.surface)
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                if (reaction.reactedByMe) {
+                    Brush.verticalGradient(
+                        listOf(SpacePalette.accent.copy(alpha = 0.30f), SpacePalette.accent.copy(alpha = 0.16f)),
+                    )
+                } else {
+                    Brush.verticalGradient(listOf(SpacePalette.surfaceHover, SpacePalette.surface))
+                },
+            )
+            .border(
+                1.dp,
+                if (reaction.reactedByMe) SpacePalette.accent.copy(alpha = 0.55f) else SpacePalette.border,
+                RoundedCornerShape(999.dp),
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(reaction.emoji, fontSize = 14.sp)
+        Text(reaction.emoji, fontSize = 13.sp)
         Spacer(Modifier.width(4.dp))
-        Text(reaction.count.toString(), color = if (reaction.reactedByMe) SpacePalette.accentBright else SpacePalette.secondary, fontSize = 11.sp)
+        Text(reaction.count.toString(), color = if (reaction.reactedByMe) SpacePalette.accentBright else SpacePalette.secondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -1229,31 +1396,43 @@ private fun ReactionChip(reaction: ReactionSummary, onClick: () -> Unit) {
 private fun AddReactionChip(onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(SpacePalette.surface)
+            .clip(RoundedCornerShape(999.dp))
+            .background(SpacePalette.surface.copy(alpha = 0.6f))
+            .border(1.dp, SpacePalette.border, RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
-        Icon(Icons.Rounded.Add, "Add reaction", tint = SpacePalette.secondary, modifier = Modifier.size(16.dp))
+        Icon(Icons.Rounded.Add, "Add reaction", tint = SpacePalette.secondary, modifier = Modifier.size(14.dp))
     }
 }
 
 @Composable
 private fun Avatar(url: String?, name: String, size: androidx.compose.ui.unit.Dp) {
-    if (url.isNullOrBlank()) {
-        Box(
-            modifier = Modifier.size(size).background(SpacePalette.raised, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(name.take(1).uppercase(), color = SpacePalette.accentBright, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        SpacePalette.accent.mix(Color.White, 0.30f),
+                        SpacePalette.accent.mix(Color.Black, 0.22f),
+                    ),
+                ),
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (url.isNullOrBlank()) {
+            Text(name.take(1).uppercase(), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+        } else {
+            AsyncImage(
+                model = url,
+                contentDescription = name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
-    } else {
-        AsyncImage(
-            model = url,
-            contentDescription = name,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(size).clip(CircleShape),
-        )
     }
 }
 
@@ -1276,61 +1455,170 @@ private fun Composer(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(SpacePalette.panel)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        SpacePalette.panel.mix(Color.White, if (SpacePalette.isLight) 0.30f else 0.04f),
+                        SpacePalette.panel,
+                        SpacePalette.panel.mix(Color.Black, 0.10f),
+                    ),
+                ),
+            )
+            .drawWithContent {
+                drawContent()
+                drawLine(
+                    color = SpacePalette.accent.copy(alpha = 0.35f),
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width, 0f),
+                    strokeWidth = 1.dp.toPx(),
+                )
+                drawLine(
+                    color = Color.White.copy(alpha = if (SpacePalette.isLight) 0.5f else 0.08f),
+                    start = Offset(0f, 1.dp.toPx()),
+                    end = Offset(size.width, 1.dp.toPx()),
+                    strokeWidth = 1.dp.toPx(),
+                )
+            }
+            .padding(horizontal = 8.dp, vertical = 8.dp),
     ) {
         if (editing) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Editing message", color = SpacePalette.accentBright, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                IconButton(onClick = onCancelEdit, modifier = Modifier.size(30.dp)) { Icon(Icons.Rounded.Close, "Cancel edit", tint = SpacePalette.secondary) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 5.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(SpacePalette.accent.copy(alpha = 0.12f))
+                    .padding(start = 10.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Editing message", color = SpacePalette.accentBright, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                IconButton(onClick = onCancelEdit, modifier = Modifier.size(30.dp)) { Icon(Icons.Rounded.Close, "Cancel edit", tint = SpacePalette.secondary, modifier = Modifier.size(16.dp)) }
             }
         }
         attachments.forEach { attachment ->
             Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp).background(SpacePalette.raised, RoundedCornerShape(9.dp)).padding(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 4.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(SpacePalette.surfaceHover.copy(alpha = 0.7f))
+                    .border(1.dp, SpacePalette.border, RoundedCornerShape(10.dp))
+                    .padding(start = 9.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Rounded.AttachFile, null, tint = SpacePalette.accentBright, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
                 Text(
                     attachment.lastPathSegment?.substringAfterLast('/') ?: "Attachment selected",
                     color = SpacePalette.text,
                     fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(onClick = { onRemoveAttachment(attachment) }, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Rounded.Close, "Remove attachment", tint = SpacePalette.secondary)
+                    Icon(Icons.Rounded.Close, "Remove attachment", tint = SpacePalette.secondary, modifier = Modifier.size(15.dp))
                 }
             }
         }
         attachmentWarning?.let { Text(it, color = SpacePalette.warning, fontSize = 11.sp) }
+        val fieldShape = RoundedCornerShape(22.dp)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(SpacePalette.surface, RoundedCornerShape(18.dp))
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.Bottom,
+                .clip(fieldShape)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            SpacePalette.inputBackground.mix(Color.Black, if (SpacePalette.isLight) 0f else 0.16f),
+                            SpacePalette.inputBackground,
+                        ),
+                    ),
+                )
+                .border(1.dp, SpacePalette.inputBorder, fieldShape)
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onAttach, modifier = Modifier.size(38.dp)) { Icon(Icons.Rounded.Add, "Attach file", tint = SpacePalette.accentBright) }
-            Box(modifier = Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 10.dp)) {
-                if (draft.isEmpty()) Text("Message Space", color = SpacePalette.secondary.copy(alpha = 0.75f), fontSize = 14.sp)
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(SpacePalette.surfaceHover.copy(alpha = 0.75f))
+                    .clickable(onClick = onAttach),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Add, "Attach file", tint = SpacePalette.accentBright, modifier = Modifier.size(19.dp))
+            }
+            Box(modifier = Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 8.dp)) {
+                if (draft.isEmpty()) {
+                    Text("Message", color = SpacePalette.secondary.copy(alpha = 0.75f), fontSize = 14.sp)
+                }
                 BasicTextField(
                     value = draft,
                     onValueChange = onDraftChange,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = SpacePalette.text),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = SpacePalette.text, fontSize = 14.sp),
                     maxLines = 5,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                     keyboardActions = KeyboardActions(),
+                    cursorBrush = Brush.verticalGradient(listOf(SpacePalette.accent, SpacePalette.accent)),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            IconButton(onClick = onGif, modifier = Modifier.size(34.dp)) { Icon(Icons.Rounded.GifBox, "Choose GIF", tint = SpacePalette.accentBright, modifier = Modifier.size(21.dp)) }
-            IconButton(onClick = onEmoji, modifier = Modifier.size(34.dp)) { Icon(Icons.Rounded.EmojiEmotions, "Choose emoji", tint = SpacePalette.secondary, modifier = Modifier.size(20.dp)) }
+            FrutigerIconButton(
+                icon = Icons.Rounded.GifBox,
+                contentDescription = "Choose GIF",
+                onClick = onGif,
+                tint = SpacePalette.accentBright,
+                size = 32.dp,
+                iconSize = 19.dp,
+            )
+            FrutigerIconButton(
+                icon = Icons.Rounded.EmojiEmotions,
+                contentDescription = "Choose emoji",
+                onClick = onEmoji,
+                tint = SpacePalette.secondary,
+                size = 32.dp,
+                iconSize = 19.dp,
+            )
             if (draft.isBlank() && attachments.isEmpty()) {
-                IconButton(onClick = onVoice, modifier = Modifier.size(38.dp)) { Icon(Icons.Rounded.Mic, "Record voice message", tint = SpacePalette.secondary) }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(SpacePalette.surfaceHover.mix(Color.White, 0.28f), SpacePalette.surface),
+                            ),
+                        )
+                        .border(1.dp, SpacePalette.border, CircleShape)
+                        .clickable(onClick = onVoice),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Mic, "Record voice message", tint = SpacePalette.secondary, modifier = Modifier.size(18.dp))
+                }
             } else {
-                IconButton(onClick = onSend, enabled = !isSending, modifier = Modifier.size(38.dp)) {
-                    if (isSending) CircularProgressIndicator(modifier = Modifier.size(19.dp), strokeWidth = 2.dp, color = SpacePalette.accent)
-                    else Icon(Icons.Rounded.Send, "Send message", tint = SpacePalette.accentBright)
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    SpacePalette.accent.mix(Color.White, 0.34f),
+                                    SpacePalette.accent,
+                                    SpacePalette.accent.mix(Color.Black, 0.20f),
+                                ),
+                            ),
+                        )
+                        .border(1.dp, SpacePalette.accent.mix(Color.White, 0.45f), CircleShape)
+                        .clickable(enabled = !isSending, onClick = onSend),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isSending) {
+                        CircularProgressIndicator(modifier = Modifier.size(17.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        Icon(Icons.Rounded.Send, "Send message", tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
         }

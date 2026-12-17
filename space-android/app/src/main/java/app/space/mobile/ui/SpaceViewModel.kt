@@ -76,7 +76,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
         SpaceUiState(
             serverUrl = preferences.getString("server_url", BuildConfig.DEFAULT_SERVER_URL)
                 ?: BuildConfig.DEFAULT_SERVER_URL,
-            themeId = preferences.getString("theme_id", "cyber-goth") ?: "cyber-goth",
+            themeId = preferences.getString("theme_id", "frutiger-metro") ?: "frutiger-metro",
             textScale = preferences.getFloat("text_scale", 1f),
         )
     )
@@ -666,6 +666,28 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
                 members = emptyList(),
                 messages = emptyList(),
                 typingUsers = emptyList(),
+                error = null,
+            )
+        }
+    }
+
+    override fun closeConversation() {
+        leaveCurrentRoom()
+        _state.update {
+            it.copy(
+                destination = AppDestination.MESSAGES,
+                selectedSpaceId = null,
+                selectedChannelId = null,
+                selectedThreadId = null,
+                selectedThreadTitle = null,
+                threads = emptyList(),
+                selectedRoomId = null,
+                channels = emptyList(),
+                channelPinnedMessageIds = emptySet(),
+                members = emptyList(),
+                messages = emptyList(),
+                typingUsers = emptyList(),
+                replyTo = null,
                 error = null,
             )
         }

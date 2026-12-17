@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -93,7 +93,7 @@ fun SpaceApp(state: SpaceUiState, actions: SpaceActions) {
     }
 
     Box(
-        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars),
     ) {
         when {
             state.isLoading -> SpaceBackdrop {
@@ -131,6 +131,7 @@ fun SpaceApp(state: SpaceUiState, actions: SpaceActions) {
                 state = state,
                 onDestination = actions::selectDestination,
                 onHome = actions::selectHome,
+                onCloseConversation = actions::closeConversation,
                 onSelectSpace = actions::selectSpace,
                 onSelectChannel = actions::selectChannel,
                 onOpenConversation = actions::openConversation,

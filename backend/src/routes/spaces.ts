@@ -625,7 +625,13 @@ router.post('/:id/join-public', requireAuth, async (req: any, res: any) => {
         space = await Space.findById(space._id);
         if (!space) return res.status(404).json({ ok: false, message: 'Space not found.' });
         const io = req.app.get('io');
-        if (io) await syncSpaceChannelRooms(io, space);
+        if (io) {
+          await syncSpaceChannelRooms(io, space);
+          io.to(space.ownerId).emit('space:member-added', {
+            spaceId: String(space.id),
+            userId: req.user.userId,
+          });
+        }
         void handleNikoMemberJoin(req, space, req.user.userId);
       }
     }
@@ -1908,7 +1914,13 @@ router.post('/join/:code', requireAuth, async (req: any, res: any) => {
     }
     if (joined) {
       const io = req.app.get('io');
-      if (io) await syncSpaceChannelRooms(io, space);
+      if (io) {
+        await syncSpaceChannelRooms(io, space);
+        io.to(space.ownerId).emit('space:member-added', {
+          spaceId: String(space.id),
+          userId: req.user.userId,
+        });
+      }
       void handleNikoMemberJoin(req, space, req.user.userId);
     }
     return res.json({ ok: true, space: serializeSpace(space) });

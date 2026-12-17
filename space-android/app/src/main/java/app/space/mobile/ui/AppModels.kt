@@ -410,7 +410,7 @@ data class SpaceUiState(
     val socketConnected: Boolean = false,
     val activeVoice: ActiveVoiceSummary? = null,
     val incomingCall: IncomingCallSummary? = null,
-    val themeId: String = "cyber-goth",
+    val themeId: String = "frutiger-metro",
     val textScale: Float = 1f,
     val replyTo: MessageSummary? = null,
     val pendingMessageDraft: String? = null,

@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   Plus,
   Paperclip,
+  Send,
   User,
   HelpCircle,
   Sparkles,
@@ -28,10 +29,11 @@ import { useAuth } from '../contexts/AuthContext';
 import { API_BASE } from '../config';
 
 interface Note {
-  type: 'update' | 'done' | 'info' | 'claim';
+  type: 'update' | 'done' | 'info' | 'claim' | 'reply';
   content: string;
   author: string;
   timestamp: string;
+  mediaUrls?: string[];
 }
 
 interface Ticket {
@@ -46,6 +48,7 @@ interface Ticket {
   mediaUrls: string[];
   status: 'open' | 'claimed' | 'in_progress' | 'done' | 'closed';
   claimedBy?: string;
+  inTrash?: boolean;
   notes: Note[];
   createdAt: string;
   updatedAt: string;
@@ -68,12 +71,23 @@ export default function MyTickets() {
   const [showLookupModal, setShowLookupModal] = useState(false);
   const [lookupError, setLookupError] = useState('');
   const [lookupLoading, setLookupLoading] = useState(false);
+  const [replyMessage, setReplyMessage] = useState('');
+  const [replyFiles, setReplyFiles] = useState<File[]>([]);
+  const [replyError, setReplyError] = useState('');
+  const [replySubmitting, setReplySubmitting] = useState(false);
+  const [reopening, setReopening] = useState(false);
 
   useEffect(() => {
     if (searchParams.get('username') || searchParams.get('userId')) {
       window.history.replaceState({}, '', '/my-tickets');
     }
   }, [searchParams]);
+
+  useEffect(() => {
+    setReplyMessage('');
+    setReplyFiles([]);
+    setReplyError('');
+  }, [selectedTicket?._id]);
 
   useEffect(() => {
     if (user?.userId) {
@@ -185,6 +199,62 @@ export default function MyTickets() {
     navigator.clipboard.writeText(text);
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  const replaceTicket = (ticket: Ticket) => {
+    setSelectedTicket(ticket);
+    setTickets(current => current.map(item => item._id === ticket._id ? ticket : item));
+  };
+
+  const handleCustomerReply = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!selectedTicket || (!replyMessage.trim() && replyFiles.length === 0)) return;
+    setReplyError('');
+    setReplySubmitting(true);
+    try {
+      const body = new FormData();
+      body.append('content', replyMessage.trim());
+      replyFiles.forEach(file => body.append('media', file));
+      const token = localStorage.getItem('token');
+      const response = await fetch(`${API_BASE}/api/tickets/${selectedTicket._id}/replies`, {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body,
+      });
+      const data = await response.json();
+      if (!response.ok || !data.ok || !data.ticket) {
+        throw new Error(data.message || 'Could not send your reply.');
+      }
+      replaceTicket(data.ticket);
+      setReplyMessage('');
+      setReplyFiles([]);
+    } catch (error) {
+      setReplyError(error instanceof Error ? error.message : 'Could not send your reply.');
+    } finally {
+      setReplySubmitting(false);
+    }
+  };
+
+  const handleReopenTicket = async () => {
+    if (!selectedTicket) return;
+    setReplyError('');
+    setReopening(true);
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(`${API_BASE}/api/tickets/${selectedTicket._id}/reopen`, {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      const data = await response.json();
+      if (!response.ok || !data.ok || !data.ticket) {
+        throw new Error(data.message || 'Could not reopen this ticket.');
+      }
+      replaceTicket(data.ticket);
+    } catch (error) {
+      setReplyError(error instanceof Error ? error.message : 'Could not reopen this ticket.');
+    } finally {
+      setReopening(false);
+    }
   };
 
   const getPriorityStyle = (priority: string) => {
@@ -680,6 +750,21 @@ export default function MyTickets() {
                               </span>
                             </div>
                             <p className="text-xs leading-relaxed font-sans">{note.content}</p>
+                            {note.mediaUrls && note.mediaUrls.length > 0 && (
+                              <div className="flex flex-wrap gap-2 pt-1">
+                                {note.mediaUrls.map((url, fileIndex) => (
+                                  <a
+                                    key={`${url}-${fileIndex}`}
+                                    href={`${API_BASE}${url}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-[11px] text-cyan-300 hover:text-white underline"
+                                  >
+                                    Attachment {fileIndex + 1}
+                                  </a>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -689,6 +774,76 @@ export default function MyTickets() {
                       </div>
                     )}
                   </div>
+
+                  {isAuthenticated && user?.userId === selectedTicket.userId && (
+                    <div className="space-y-3">
+                      {(selectedTicket.status === 'done' || selectedTicket.status === 'closed' || selectedTicket.inTrash) ? (
+                        <button
+                          type="button"
+                          onClick={handleReopenTicket}
+                          disabled={reopening}
+                          className="w-full rounded-xl border border-cyan-400/40 bg-cyan-950/40 px-4 py-3 text-sm font-bold text-cyan-200 hover:bg-cyan-900/50 disabled:opacity-50"
+                        >
+                          {reopening ? 'Reopening ticket…' : 'Reopen this ticket'}
+                        </button>
+                      ) : (
+                        <form onSubmit={handleCustomerReply} className="space-y-3 rounded-xl border border-cyan-400/30 bg-slate-950/60 p-4">
+                          <label htmlFor="ticket-reply" className="block text-xs font-bold uppercase tracking-wider text-slate-200">
+                            Reply to support
+                          </label>
+                          <textarea
+                            id="ticket-reply"
+                            value={replyMessage}
+                            onChange={event => setReplyMessage(event.target.value.slice(0, 5000))}
+                            maxLength={5000}
+                            rows={4}
+                            placeholder="Add information or respond to the support team…"
+                            className="w-full resize-y rounded-lg border border-slate-700 bg-slate-900 p-3 text-sm text-white outline-none focus:border-cyan-400"
+                          />
+                          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                            <label className="flex cursor-pointer items-center gap-2 text-xs text-cyan-300 hover:text-white">
+                              <Paperclip className="h-4 w-4" />
+                              Attach files (up to 5)
+                              <input
+                                type="file"
+                                multiple
+                                accept="image/jpeg,image/png,image/gif,application/pdf,video/mp4,video/webm"
+                                className="sr-only"
+                                onChange={event => {
+                                  const files = Array.from(event.target.files || []);
+                                  if (files.length > 5) {
+                                    setReplyError('Choose no more than five files.');
+                                    setReplyFiles(files.slice(0, 5));
+                                  } else {
+                                    setReplyError('');
+                                    setReplyFiles(files);
+                                  }
+                                }}
+                              />
+                            </label>
+                            <span className="text-[11px] text-slate-400">{replyFiles.length} file(s) selected</span>
+                            <button
+                              type="submit"
+                              disabled={replySubmitting || (!replyMessage.trim() && replyFiles.length === 0)}
+                              className="inline-flex items-center justify-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <Send className="h-3.5 w-3.5" />
+                              {replySubmitting ? 'Sending…' : 'Send reply'}
+                            </button>
+                          </div>
+                          {replyFiles.length > 0 && (
+                            <p className="truncate text-[11px] text-slate-400">
+                              {replyFiles.map(file => file.name).join(', ')}
+                            </p>
+                          )}
+                          {replyError && <p role="alert" className="text-xs text-rose-300">{replyError}</p>}
+                        </form>
+                      )}
+                      {replyError && (selectedTicket.status === 'done' || selectedTicket.status === 'closed' || selectedTicket.inTrash) && (
+                        <p role="alert" className="text-xs text-rose-300">{replyError}</p>
+                      )}
+                    </div>
+                  )}
 
                   {/* Resolution Notice */}
                   {(selectedTicket.status === 'done' || selectedTicket.status === 'closed') && (

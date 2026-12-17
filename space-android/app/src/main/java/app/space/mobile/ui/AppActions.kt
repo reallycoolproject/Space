@@ -37,6 +37,7 @@ interface SpaceActions {
     fun unlockKeys(passphrase: String)
     fun selectDestination(destination: AppDestination)
     fun selectHome()
+    fun closeConversation()
     fun searchPublicSpaces(query: String, category: String?)
     fun joinPublicSpace(spaceId: String)
     fun leaveSpace(spaceId: String)

@@ -22,10 +22,11 @@ import {
 import { API_BASE } from '../config';
 
 export interface TicketNote {
-  type: 'update' | 'done' | 'info' | 'claim';
+  type: 'update' | 'done' | 'info' | 'claim' | 'reply';
   content: string;
   author: string;
   timestamp: string | Date;
+  mediaUrls?: string[];
 }
 
 export interface AdminTicket {
@@ -450,6 +451,21 @@ export default function AdminTicketDrawer({ ticket, onClose, onRefresh }: AdminT
                       <span>{new Date(note.timestamp).toLocaleString()}</span>
                     </div>
                     <p className="font-sans leading-relaxed whitespace-pre-wrap">{note.content}</p>
+                    {note.mediaUrls && note.mediaUrls.length > 0 && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {note.mediaUrls.map((url, fileIndex) => (
+                          <a
+                            key={`${url}-${fileIndex}`}
+                            href={`${API_BASE}${url}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[11px] text-cyan-300 hover:text-white underline"
+                          >
+                            Customer attachment {fileIndex + 1}
+                          </a>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

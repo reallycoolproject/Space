@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.space.mobile.ui.theme.GlassPanel
+import app.space.mobile.ui.theme.SpaceBackdrop
 import app.space.mobile.ui.theme.SpacePalette
 
 @Composable
@@ -76,17 +77,11 @@ fun AuthScreen(
     var recoveryNewPassword by remember { mutableStateOf("") }
     var recoveryPasswordVisible by remember { mutableStateOf(false) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.radialGradient(
-                    listOf(Color(0xFF2D1742), SpacePalette.background, Color(0xFF09080F))
-                )
-            )
-            .imePadding(),
-        contentAlignment = Alignment.Center,
-    ) {
+    SpaceBackdrop(modifier = Modifier.imePadding()) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -98,7 +93,7 @@ fun AuthScreen(
             Box(
                 modifier = Modifier
                     .background(
-                        Brush.linearGradient(listOf(SpacePalette.accent, SpacePalette.crimson)),
+                        Brush.linearGradient(listOf(SpacePalette.accent, SpacePalette.accentSecondary)),
                         CircleShape,
                     )
                     .padding(2.dp)
@@ -311,6 +306,7 @@ fun AuthScreen(
                 colors = authFieldColors(),
                 textStyle = MaterialTheme.typography.bodySmall.copy(color = SpacePalette.secondary),
             )
+        }
         }
     }
 }
