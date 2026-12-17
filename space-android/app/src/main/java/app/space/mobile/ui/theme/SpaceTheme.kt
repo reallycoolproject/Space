@@ -2,12 +2,19 @@ package app.space.mobile.ui.theme
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,9 +37,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.ButtonColors
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Text
@@ -61,6 +73,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -72,7 +85,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.max
 import kotlin.math.min
 
 enum class AeroPattern { NONE, DOTS, GRID, SCANLINES, GLOWS }
@@ -428,11 +440,11 @@ fun SpaceTheme(
             colorScheme = scheme,
             typography = AeroTypography,
             shapes = Shapes(
-                extraSmall = RoundedCornerShape(8.dp),
-                small = RoundedCornerShape(10.dp),
-                medium = RoundedCornerShape(14.dp),
-                large = RoundedCornerShape(18.dp),
-                extraLarge = RoundedCornerShape(22.dp),
+                extraSmall = RoundedCornerShape(10.dp),
+                small = RoundedCornerShape(16.dp),
+                medium = RoundedCornerShape(20.dp),
+                large = RoundedCornerShape(24.dp),
+                extraLarge = RoundedCornerShape(28.dp),
             ),
             content = content,
         )
@@ -460,10 +472,23 @@ fun SpaceBackdrop(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val atmosphere = rememberInfiniteTransition(label = "spaceAtmosphere")
+    val drift by atmosphere.animateFloat(
+        initialValue = -0.07f,
+        targetValue = 0.07f,
+        animationSpec = infiniteRepeatable(tween(18_000, easing = LinearEasing), RepeatMode.Reverse),
+        label = "orbDrift",
+    )
+    val counterDrift by atmosphere.animateFloat(
+        initialValue = 0.06f,
+        targetValue = -0.06f,
+        animationSpec = infiniteRepeatable(tween(23_000, easing = LinearEasing), RepeatMode.Reverse),
+        label = "counterDrift",
+    )
+    val orbRadius = with(LocalDensity.current) { 900.dp.toPx() }
     Box(modifier = modifier.fillMaxSize().background(SpacePalette.background)) {
         androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
             val accent = SpacePalette.accent
-            val secondary = SpacePalette.accentSecondary
             when (SpacePalette.pattern) {
                 AeroPattern.DOTS -> {
                     val step = if (SpacePalette.themeId == "superflat-pop") 18.dp.toPx() else 24.dp.toPx()
@@ -503,22 +528,42 @@ fun SpaceBackdrop(
                 AeroPattern.GLOWS -> Unit
                 AeroPattern.NONE -> Unit
             }
-            // Soft atmosphere orbs, like .atmosphere-orb on the site.
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(accent.copy(alpha = if (SpacePalette.isLight) 0.16f else 0.20f), Color.Transparent),
-                    center = Offset(size.width * 0.82f, size.height * 0.06f),
-                    radius = max(size.width, size.height) * 0.55f,
+        }
+        Box(
+            Modifier
+                .matchParentSize()
+                .graphicsLayer {
+                    translationX = size.width * drift
+                    translationY = size.height * counterDrift
+                }
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            SpacePalette.accent.copy(alpha = if (SpacePalette.isLight) 0.16f else 0.20f),
+                            Color.Transparent,
+                        ),
+                        radius = orbRadius,
+                    ),
                 ),
-            )
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(secondary.copy(alpha = if (SpacePalette.isLight) 0.10f else 0.14f), Color.Transparent),
-                    center = Offset(size.width * 0.10f, size.height * 0.92f),
-                    radius = max(size.width, size.height) * 0.50f,
+        )
+        Box(
+            Modifier
+                .matchParentSize()
+                .graphicsLayer {
+                    translationX = size.width * counterDrift
+                    translationY = size.height * drift
+                }
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            SpacePalette.accentSecondary.copy(alpha = if (SpacePalette.isLight) 0.10f else 0.14f),
+                            Color.Transparent,
+                        ),
+                        radius = orbRadius * 0.92f,
+                    ),
                 ),
-            )
-            // Aero sheen across the top edge.
+        )
+        androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
             drawRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(Color.White.copy(alpha = if (SpacePalette.isLight) 0.34f else 0.06f), Color.Transparent),
@@ -581,13 +626,14 @@ fun GlassPanel(
 ) {
     Column(
         modifier = modifier
+            .shadow(10.dp, RoundedCornerShape(18.dp), clip = false)
             .clip(RoundedCornerShape(16.dp))
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        SpacePalette.glassStrong.mix(Color.White, 0.12f),
+                        SpacePalette.glassStrong.mix(Color.White, if (SpacePalette.isLight) 0.20f else 0.10f),
                         SpacePalette.glassStrong,
-                        SpacePalette.panel,
+                        SpacePalette.panel.copy(alpha = if (SpacePalette.isLight) 0.76f else 0.84f),
                     ),
                 ),
             )
@@ -613,8 +659,8 @@ fun FrutigerButton(
     enabled: Boolean = true,
     tone: AeroButtonTone = AeroButtonTone.PRIMARY,
     leading: ImageVector? = null,
-    shape: Shape = RoundedCornerShape(12.dp),
-    height: Dp = 42.dp,
+    shape: Shape = CircleShape,
+    height: Dp = 46.dp,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -684,6 +730,90 @@ fun FrutigerButton(
 
 private fun blendTone(): Color = SpacePalette.surface
 
+/**
+ * Material-compatible action button with the same glossy cap, inset edge,
+ * rounded silhouette, and press response as the website's aqua buttons.
+ */
+@Composable
+fun FrutigerActionButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    shape: Shape = CircleShape,
+    colors: ButtonColors = ButtonDefaults.buttonColors(),
+    border: BorderStroke? = null,
+    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    interactionSource: MutableInteractionSource? = null,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val interaction = interactionSource ?: remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.965f else 1f,
+        animationSpec = tween(110),
+        label = "aeroActionScale",
+    )
+    val baseColor = colors.containerColor(enabled)
+    val foregroundColor = colors.contentColor(enabled)
+    val translucent = baseColor.alpha < 0.08f
+    val fill = if (translucent) {
+        Brush.verticalGradient(listOf(SpacePalette.surfaceHover, SpacePalette.surface))
+    } else {
+        Brush.verticalGradient(
+            0f to baseColor.mix(Color.White, if (enabled) 0.46f else 0.24f),
+            0.42f to baseColor.mix(Color.White, 0.12f),
+            1f to baseColor.mix(Color.Black, 0.24f),
+        )
+    }
+    Box(
+        modifier = modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (enabled) 1f else 0.58f }
+            .defaultMinSize(minWidth = 64.dp, minHeight = 48.dp)
+            .shadow(if (enabled) 6.dp else 0.dp, shape, clip = false)
+            .clip(shape)
+            .background(fill)
+            .border(
+                border ?: BorderStroke(
+                    1.dp,
+                    if (translucent) SpacePalette.glassBorder else baseColor.mix(Color.White, 0.56f),
+                ),
+                shape,
+            )
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .drawWithContent {
+                drawContent()
+                drawLine(
+                    Color.White.copy(alpha = if (SpacePalette.isLight) 0.74f else 0.48f),
+                    Offset(0f, 1.dp.toPx()),
+                    Offset(size.width, 1.dp.toPx()),
+                    1.dp.toPx(),
+                )
+                drawLine(
+                    Color.Black.copy(alpha = 0.18f),
+                    Offset(0f, size.height - 1.dp.toPx()),
+                    Offset(size.width, size.height - 1.dp.toPx()),
+                    1.dp.toPx(),
+                )
+            }
+            .padding(contentPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        CompositionLocalProvider(LocalContentColor provides foregroundColor) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                content = content,
+            )
+        }
+    }
+}
+
 @Composable
 fun FrutigerIconButton(
     icon: ImageVector,
@@ -699,18 +829,36 @@ fun FrutigerIconButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val background by animateColorAsState(
-        if (pressed && enabled) SpacePalette.accent.copy(alpha = 0.16f) else Color.Transparent,
+    val scale by animateFloatAsState(
+        if (pressed && enabled) 0.90f else 1f,
         tween(110),
-        label = "iconPress",
+        label = "iconPressScale",
     )
     Box(modifier = modifier.size(size)) {
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .clip(RoundedCornerShape(10.dp))
-                .background(background)
-                .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick),
+                .graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (enabled) 1f else 0.5f }
+                .shadow(3.dp, CircleShape, clip = false)
+                .clip(CircleShape)
+                .background(
+                    if (pressed && enabled) {
+                        Brush.verticalGradient(
+                            listOf(SpacePalette.accent.mix(Color.White, 0.34f), SpacePalette.accent, SpacePalette.accent.mix(Color.Black, 0.16f)),
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            listOf(
+                                SpacePalette.surfaceHover.mix(Color.White, if (SpacePalette.isLight) 0.38f else 0.10f),
+                                SpacePalette.surfaceHover,
+                                SpacePalette.surface,
+                            ),
+                        )
+                    },
+                )
+                .border(1.dp, SpacePalette.glassBorder, CircleShape)
+                .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+                .aeroInsetHighlight(if (SpacePalette.isLight) 0.65f else 0.34f),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -812,13 +960,30 @@ fun AeroTextField(
     keyboardType: KeyboardType = KeyboardType.Text,
     imeAction: ImeAction = ImeAction.Default,
     onDone: () -> Unit = {},
-    shape: Shape = RoundedCornerShape(12.dp),
+    shape: Shape = RoundedCornerShape(16.dp),
+    visualTransformation: VisualTransformation = VisualTransformation.None,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val outline by animateColorAsState(
+        targetValue = if (focused) SpacePalette.accent else SpacePalette.inputBorder,
+        animationSpec = tween(150),
+        label = "aeroFieldOutline",
+    )
     Row(
         modifier = modifier
+            .shadow(if (focused) 5.dp else 2.dp, shape, clip = false)
             .clip(shape)
-            .background(SpacePalette.inputBackground)
-            .border(1.dp, SpacePalette.inputBorder, shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        SpacePalette.inputBackground.mix(Color.White, if (SpacePalette.isLight) 0.54f else 0.10f),
+                        SpacePalette.inputBackground,
+                        SpacePalette.inputBackground.mix(Color.Black, if (SpacePalette.isLight) 0.04f else 0.12f),
+                    ),
+                ),
+            )
+            .border(if (focused) 1.5.dp else 1.dp, outline, shape)
             .aeroInsetHighlight(0.18f)
             .padding(horizontal = 12.dp, vertical = if (singleLine) 11.dp else 9.dp),
         verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
@@ -840,7 +1005,9 @@ fun AeroTextField(
                 textStyle = TextStyle(color = SpacePalette.text, fontSize = 14.sp, fontFamily = FontFamily.SansSerif),
                 keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction),
                 keyboardActions = KeyboardActions(onDone = { onDone() }),
+                visualTransformation = visualTransformation,
                 cursorBrush = Brush.verticalGradient(listOf(SpacePalette.accent, SpacePalette.accent)),
+                interactionSource = interaction,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -876,7 +1043,7 @@ fun AeroSwitch(
                 },
             )
             .border(1.dp, if (checked) SpacePalette.accent.mix(Color.White, 0.35f) else SpacePalette.border, RoundedCornerShape(999.dp))
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(2.dp),
     ) {
         Box(

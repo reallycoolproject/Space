@@ -246,6 +246,7 @@ data class AttachmentSummary(
     val mediaKeyB64: String? = null,
     val mediaIvB64: String? = null,
     val waveform: List<Int> = emptyList(),
+    val durationMs: Long = 0L,
 )
 
 data class MessageSummary(

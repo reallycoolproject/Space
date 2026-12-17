@@ -5,6 +5,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -60,7 +62,6 @@ import androidx.compose.material.icons.rounded.VideoCall
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.CircularProgressIndicator
@@ -92,6 +93,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -135,6 +137,7 @@ import app.space.mobile.ui.theme.AeroScreenTitle
 import app.space.mobile.ui.theme.AeroTile
 import app.space.mobile.ui.theme.CountBadge
 import app.space.mobile.ui.theme.FrutigerButton
+import app.space.mobile.ui.theme.FrutigerActionButton as Button
 import app.space.mobile.ui.theme.FrutigerIconButton
 import app.space.mobile.ui.theme.SpaceBackdrop
 import app.space.mobile.ui.theme.SpacePalette
@@ -322,7 +325,11 @@ fun WorkspaceScreen(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val wideLayout = maxWidth >= 760.dp
-        val drawerWidth = minOf(maxWidth * 0.86f, 340.dp)
+        val drawerWidth = if (wideLayout) {
+            minOf(maxWidth * 0.86f, 340.dp)
+        } else {
+            minOf(282.dp, maxWidth - 68.dp)
+        }
         val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
         SpaceBackdrop {
             Column(
@@ -419,18 +426,16 @@ fun WorkspaceScreen(
                     } else {
                         val space = state.spaces.firstOrNull { it.id == state.selectedSpaceId }
                         Row(Modifier.fillMaxSize()) {
-                            if (wideLayout) {
-                                SpaceRail(
-                                    spaces = state.spaces,
-                                    selectedSpaceId = state.selectedSpaceId,
-                                    onHome = onHome,
-                                    onSelectSpace = {
-                                        onSelectSpace(it)
-                                        channelDrawerOpen = true
-                                    },
-                                    onAddSpace = { addSpaceDialog = true },
-                                )
-                            }
+                            SpaceRail(
+                                spaces = state.spaces,
+                                selectedSpaceId = state.selectedSpaceId,
+                                onHome = onHome,
+                                onSelectSpace = {
+                                    onSelectSpace(it)
+                                    channelDrawerOpen = true
+                                },
+                                onAddSpace = { addSpaceDialog = true },
+                            )
                             ChatScreen(
                                 state = state,
                                 channelTitle = state.selectedThreadTitle
@@ -565,7 +570,7 @@ fun WorkspaceScreen(
                             .clickable { channelDrawerOpen = false },
                     )
                     Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                        if (wideLayout) Spacer(Modifier.width(68.dp))
+                        Spacer(Modifier.width(68.dp))
                         ChannelDrawer(
                             spaceName = state.spaces.firstOrNull { it.id == state.selectedSpaceId }?.name ?: "Space",
                             channels = state.channels,
@@ -1986,6 +1991,16 @@ private fun BottomNavigation(state: SpaceUiState, onDestination: (AppDestination
         ) {
             items.forEach { (destination, title, icon) ->
                 val selected = state.destination == destination
+                val iconScale by animateFloatAsState(
+                    targetValue = if (selected) 1.12f else 1f,
+                    animationSpec = tween(180),
+                    label = "navigationIconScale-${destination.name}",
+                )
+                val iconTint by animateColorAsState(
+                    targetValue = if (selected) Color.White else SpacePalette.secondary,
+                    animationSpec = tween(160),
+                    label = "navigationIconTint-${destination.name}",
+                )
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -2024,8 +2039,8 @@ private fun BottomNavigation(state: SpaceUiState, onDestination: (AppDestination
                         Icon(
                             icon,
                             contentDescription = title,
-                            tint = if (selected) Color.White else SpacePalette.secondary,
-                            modifier = Modifier.size(19.dp),
+                            tint = iconTint,
+                            modifier = Modifier.size(19.dp).scale(iconScale),
                         )
                         if (destination == AppDestination.NOTIFICATIONS && unreadAlerts > 0) {
                             CountBadge(

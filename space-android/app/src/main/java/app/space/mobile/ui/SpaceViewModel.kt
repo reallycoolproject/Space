@@ -3925,6 +3925,7 @@ class SpaceViewModel(application: Application) : AndroidViewModel(application), 
                         mediaKeyB64 = payload.optJSONObject("mediaEncryption")?.optString("key")?.takeIf { it.isNotBlank() },
                         mediaIvB64 = payload.optJSONObject("mediaEncryption")?.optString("iv")?.takeIf { it.isNotBlank() },
                         waveform = payload.optJSONArray("waveform").toIntSamples(),
+                        durationMs = payload.optLong("durationMs").coerceAtLeast(0L),
                     )
                 )
             }
@@ -4750,6 +4751,7 @@ private fun JSONObject.toAttachment(): AttachmentSummary? {
         mediaKeyB64 = encryption?.optString("key")?.takeIf { it.isNotBlank() },
         mediaIvB64 = encryption?.optString("iv")?.takeIf { it.isNotBlank() },
         waveform = optJSONArray("waveform").toIntSamples(),
+        durationMs = optLong("durationMs").coerceAtLeast(0L),
     )
 }
 

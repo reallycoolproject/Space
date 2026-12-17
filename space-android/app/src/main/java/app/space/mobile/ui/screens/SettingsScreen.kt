@@ -28,14 +28,12 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +60,9 @@ import org.json.JSONObject
 import app.space.mobile.ui.SpaceUiState
 import app.space.mobile.ui.theme.SpacePalette
 import app.space.mobile.ui.theme.mix
+import app.space.mobile.ui.theme.AeroSwitch as Switch
+import app.space.mobile.ui.theme.FrutigerActionButton as Button
+import app.space.mobile.ui.theme.FrutigerIconButton
 
 private val sections = listOf(
     "Account",
@@ -174,7 +175,13 @@ fun SettingsScreen(
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Back", tint = SpacePalette.text) }
+            FrutigerIconButton(
+                icon = Icons.Rounded.ArrowBack,
+                contentDescription = "Back",
+                onClick = onBack,
+                tint = SpacePalette.text,
+                size = 42.dp,
+            )
             Text("Settings", color = SpacePalette.text, fontSize = 19.sp, fontWeight = FontWeight.Black)
         }
         Box(

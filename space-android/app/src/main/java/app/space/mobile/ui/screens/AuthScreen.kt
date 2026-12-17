@@ -1,6 +1,8 @@
 package app.space.mobile.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,11 +13,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AlternateEmail
@@ -23,14 +24,9 @@ import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,8 +35,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -48,9 +46,13 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.space.mobile.ui.theme.AeroTextField
+import app.space.mobile.ui.theme.FrutigerActionButton as Button
+import app.space.mobile.ui.theme.FrutigerIconButton
 import app.space.mobile.ui.theme.GlassPanel
 import app.space.mobile.ui.theme.SpaceBackdrop
 import app.space.mobile.ui.theme.SpacePalette
+import app.space.mobile.ui.theme.mix
 
 @Composable
 fun AuthScreen(
@@ -92,16 +94,42 @@ fun AuthScreen(
         ) {
             Box(
                 modifier = Modifier
+                    .size(76.dp)
+                    .shadow(12.dp, CircleShape, clip = false)
                     .background(
-                        Brush.linearGradient(listOf(SpacePalette.accent, SpacePalette.accentSecondary)),
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.92f),
+                                SpacePalette.accent.mix(Color.White, 0.24f),
+                                SpacePalette.accent,
+                                SpacePalette.accent.mix(Color.Black, 0.22f),
+                            ),
+                        ),
                         CircleShape,
                     )
-                    .padding(2.dp)
-                    .background(SpacePalette.panel, CircleShape)
-                    .padding(horizontal = 17.dp, vertical = 14.dp),
+                    .border(1.5.dp, Color.White.copy(alpha = 0.82f), CircleShape)
+                    .padding(3.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(SpacePalette.surfaceHover.mix(Color.White, 0.28f), SpacePalette.panel, SpacePalette.surface),
+                        ),
+                        CircleShape,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("S", color = SpacePalette.text, fontSize = 34.sp, fontWeight = FontWeight.Black)
+                Text(
+                    "S",
+                    color = SpacePalette.text,
+                    fontSize = 34.sp,
+                    fontWeight = FontWeight.Black,
+                    style = androidx.compose.ui.text.TextStyle(
+                        shadow = androidx.compose.ui.graphics.Shadow(
+                            color = SpacePalette.accent.copy(alpha = 0.30f),
+                            offset = androidx.compose.ui.geometry.Offset(0f, 2f),
+                            blurRadius = 5f,
+                        ),
+                    ),
+                )
             }
             Spacer(Modifier.height(18.dp))
             Text("SPACE", color = SpacePalette.text, fontSize = 27.sp, fontWeight = FontWeight.Black, letterSpacing = 5.sp)
@@ -119,16 +147,21 @@ fun AuthScreen(
                         .fillMaxWidth()
                         .padding(22.dp),
                 ) {
-                    Text(
-                        when {
+                    AnimatedContent(
+                        targetState = when {
                             showPasswordRecovery -> "Reset password"
                             isSignUp -> "Create account"
                             else -> "Welcome back"
                         },
-                        color = SpacePalette.text,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                        label = "authFormTitle",
+                    ) { title ->
+                        Text(
+                            title,
+                            color = SpacePalette.text,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                     Spacer(Modifier.height(18.dp))
                     if (showPasswordRecovery) {
                         AuthField(
@@ -136,7 +169,7 @@ fun AuthScreen(
                             onValueChange = { recoveryIdentifier = it },
                             label = "Username or email",
                             placeholder = "Username or email",
-                            icon = { Icon(Icons.Rounded.AlternateEmail, null) },
+                            icon = Icons.Rounded.AlternateEmail,
                             keyboardType = KeyboardType.Email,
                         )
                         Spacer(Modifier.height(12.dp))
@@ -163,7 +196,7 @@ fun AuthScreen(
                             onValueChange = { identifier = it },
                             label = "Email",
                             placeholder = "Email address",
-                            icon = { Icon(Icons.Rounded.AlternateEmail, null) },
+                            icon = Icons.Rounded.AlternateEmail,
                             keyboardType = KeyboardType.Email,
                         )
                         Spacer(Modifier.height(12.dp))
@@ -180,7 +213,7 @@ fun AuthScreen(
                             onValueChange = { identifier = it },
                             label = "Username or email",
                             placeholder = "Username or email",
-                            icon = { Icon(Icons.Rounded.AlternateEmail, null) },
+                            icon = Icons.Rounded.AlternateEmail,
                             keyboardType = KeyboardType.Email,
                         )
                     }
@@ -191,7 +224,7 @@ fun AuthScreen(
                             onValueChange = { password = it },
                             label = "Password",
                             placeholder = "Password",
-                            icon = { Icon(Icons.Rounded.Lock, null) },
+                            icon = Icons.Rounded.Lock,
                             keyboardType = KeyboardType.Password,
                             passwordVisible = passwordVisible,
                             togglePasswordVisibility = { passwordVisible = !passwordVisible },
@@ -228,7 +261,7 @@ fun AuthScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp),
-                        shape = RoundedCornerShape(15.dp),
+                        shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = SpacePalette.accent,
                             contentColor = Color.White,
@@ -297,15 +330,17 @@ fun AuthScreen(
             }
 
             Spacer(Modifier.height(20.dp))
-            OutlinedTextField(
-                value = serverUrl,
-                onValueChange = onServerUrlChange,
-                label = { Text("Server URL") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                colors = authFieldColors(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(color = SpacePalette.secondary),
-            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text("Server URL", color = SpacePalette.secondary, fontSize = 12.sp)
+                Spacer(Modifier.height(5.dp))
+                AeroTextField(
+                    value = serverUrl,
+                    onValueChange = onServerUrlChange,
+                    placeholder = "https://your-space-server",
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+            }
         }
         }
     }
@@ -318,47 +353,34 @@ private fun AuthField(
     label: String,
     placeholder: String,
     keyboardType: KeyboardType,
-    icon: (@Composable () -> Unit)? = null,
+    icon: ImageVector? = null,
     passwordVisible: Boolean = true,
     togglePasswordVisibility: (() -> Unit)? = null,
 ) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        label = { Text(label) },
-        placeholder = { Text(placeholder, color = SpacePalette.secondary.copy(alpha = 0.72f)) },
-        leadingIcon = icon,
-        trailingIcon = if (togglePasswordVisibility != null) {
-            {
-                IconButton(onClick = togglePasswordVisibility) {
-                    Icon(
-                        if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(label, color = SpacePalette.secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(5.dp))
+        AeroTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = placeholder,
+            leading = icon,
+            keyboardType = keyboardType,
+            visualTransformation = if (keyboardType == KeyboardType.Password && !passwordVisible) {
+                PasswordVisualTransformation()
+            } else VisualTransformation.None,
+            trailing = togglePasswordVisibility?.let { toggle ->
+                {
+                    FrutigerIconButton(
+                        icon = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                         contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                        onClick = toggle,
+                        size = 34.dp,
+                        iconSize = 18.dp,
                     )
                 }
-            }
-        } else null,
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-        visualTransformation = if (keyboardType == KeyboardType.Password && !passwordVisible) {
-            PasswordVisualTransformation()
-        } else VisualTransformation.None,
-        modifier = Modifier.fillMaxWidth(),
-        colors = authFieldColors(),
-    )
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }
-
-@Composable
-private fun authFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedTextColor = SpacePalette.text,
-    unfocusedTextColor = SpacePalette.text,
-    focusedBorderColor = SpacePalette.accent,
-    unfocusedBorderColor = SpacePalette.border,
-    focusedLabelColor = SpacePalette.accentBright,
-    unfocusedLabelColor = SpacePalette.secondary,
-    focusedLeadingIconColor = SpacePalette.accentBright,
-    unfocusedLeadingIconColor = SpacePalette.secondary,
-    focusedTrailingIconColor = SpacePalette.accentBright,
-    unfocusedTrailingIconColor = SpacePalette.secondary,
-    cursorColor = SpacePalette.accentBright,
-)

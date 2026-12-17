@@ -14,7 +14,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -35,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.space.mobile.ui.SpaceUiState
 import app.space.mobile.ui.theme.FrutigerButton
+import app.space.mobile.ui.theme.FrutigerActionButton as Button
 import app.space.mobile.ui.theme.GlassPanel
 import app.space.mobile.ui.theme.SpaceBackdrop
 import app.space.mobile.ui.theme.SpacePalette

@@ -1,6 +1,7 @@
 package app.space.mobile.ui.components
 
 import android.content.Context
+import android.os.Build
 import android.media.MediaRecorder
 import android.net.Uri
 import java.io.File
@@ -14,13 +15,21 @@ class VoiceRecorderController(context: Context) {
     val isRecording: Boolean
         get() = recorder != null
 
+    fun elapsedDurationMs(): Long =
+        if (recorder == null) 0L else (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
+
     fun normalizedAmplitude(): Int =
         ((recorder?.maxAmplitude ?: 0) * 100 / 32_767).coerceIn(0, 100)
 
     fun start() {
         check(recorder == null) { "A voice recording is already active." }
         val file = File.createTempFile("space-voice-", ".m4a", appContext.cacheDir)
-        val newRecorder = MediaRecorder()
+        val newRecorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaRecorder(appContext)
+        } else {
+            @Suppress("DEPRECATION")
+            MediaRecorder()
+        }
         try {
             newRecorder.setAudioSource(MediaRecorder.AudioSource.MIC)
             newRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
@@ -43,7 +52,7 @@ class VoiceRecorderController(context: Context) {
     fun finish(): Pair<Uri, Long> {
         val active = recorder ?: error("No voice recording is active.")
         val file = outputFile ?: error("Voice recording file is missing.")
-        val duration = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0)
+        val duration = elapsedDurationMs()
         try {
             active.stop()
         } catch (error: RuntimeException) {
@@ -54,6 +63,10 @@ class VoiceRecorderController(context: Context) {
             active.release()
             recorder = null
             outputFile = null
+        }
+        if (!file.isFile || file.length() == 0L) {
+            file.delete()
+            throw IllegalStateException("The recording did not contain playable audio.")
         }
         return Uri.fromFile(file) to duration
     }

@@ -1,7 +1,6 @@
 package app.space.mobile.ui.screens
 
 import android.content.Context
-import android.media.MediaPlayer
 import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -59,6 +58,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Reply
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
@@ -66,7 +66,6 @@ import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.VideoCall
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Checkbox
@@ -119,6 +118,8 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.compose.ui.viewinterop.AndroidView
@@ -133,6 +134,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.sin
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -147,6 +150,7 @@ import app.space.mobile.ui.SpaceUser
 import app.space.mobile.ui.components.EmojiPickerSheet
 import app.space.mobile.ui.components.VoiceRecorderController
 import app.space.mobile.ui.theme.AeroTile
+import app.space.mobile.ui.theme.FrutigerActionButton as Button
 import app.space.mobile.ui.theme.FrutigerIconButton
 import app.space.mobile.ui.theme.SpacePalette
 import app.space.mobile.ui.theme.mix
@@ -259,9 +263,8 @@ fun ChatScreen(
     }
     LaunchedEffect(recording) {
         if (recording) {
-            val beganAt = System.currentTimeMillis()
             while (recording) {
-                recordingDuration = System.currentTimeMillis() - beganAt
+                recordingDuration = recorder.elapsedDurationMs()
                 waveformSamples = (waveformSamples + recorder.normalizedAmplitude()).takeLast(48)
                 delay(100)
             }
@@ -488,6 +491,7 @@ fun ChatScreen(
                 recording = recording,
                 durationMs = if (recording) recordingDuration else pendingVoice?.second ?: 0L,
                 waveform = waveformSamples,
+                previewUrl = pendingVoice?.first?.toString(),
                 error = recorderError,
                 onCancel = {
                     recorder.cancel()
@@ -1630,6 +1634,7 @@ private fun VoiceRecordingBar(
     recording: Boolean,
     durationMs: Long,
     waveform: List<Int>,
+    previewUrl: String?,
     error: String?,
     onCancel: () -> Unit,
     onStop: () -> Unit,
@@ -1666,6 +1671,9 @@ private fun VoiceRecordingBar(
             IconButton(onClick = if (recording) onStop else onSend) {
                 Icon(if (recording) Icons.Rounded.Stop else Icons.Rounded.Send, if (recording) "Finish recording" else "Send voice message", tint = SpacePalette.accentBright)
             }
+        }
+        if (!recording && previewUrl != null) {
+            VoiceAudioPlayer(previewUrl, waveform, durationMs)
         }
         error?.let { Text(it, color = SpacePalette.danger, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp)) }
     }
@@ -1826,7 +1834,9 @@ private fun ChatAttachment(
     onPlayGif: () -> Unit,
 ) {
     val context = LocalContext.current
-    var decryptedFile by remember(media.url, media.mediaKeyB64) { mutableStateOf<File?>(null) }
+    val inlineAudio = media.url.startsWith("data:", ignoreCase = true) &&
+        (media.mediaType == "audio" || media.mediaType.startsWith("audio/"))
+    var resolvedFile by remember(media.url, media.mediaKeyB64) { mutableStateOf<File?>(null) }
     var failure by remember(media.url, media.mediaKeyB64) { mutableStateOf<String?>(null) }
     val keyB64 = media.mediaKeyB64
     val ivB64 = media.mediaIvB64
@@ -1834,9 +1844,20 @@ private fun ChatAttachment(
     var decryptAttempt by remember(media.url, keyB64, ivB64) { mutableIntStateOf(0) }
 
     LaunchedEffect(media.url, keyB64, ivB64, decryptAttempt) {
+        if (inlineAudio) {
+            try {
+                resolvedFile = withContext(Dispatchers.IO) {
+                    decodeInlineAudio(media.url, context.cacheDir)
+                }
+                failure = null
+            } catch (error: Exception) {
+                failure = error.message ?: "Could not read this voice message."
+            }
+            return@LaunchedEffect
+        }
         if (keyB64.isNullOrBlank() || ivB64.isNullOrBlank()) return@LaunchedEffect
         try {
-            decryptedFile = withContext(Dispatchers.IO) {
+            resolvedFile = withContext(Dispatchers.IO) {
                 val request = Request.Builder().url(media.url).get().build()
                 val ciphertext = OkHttpClient().newCall(request).execute().use { response ->
                     if (!response.isSuccessful) error("Attachment download failed with HTTP ${response.code}.")
@@ -1861,14 +1882,18 @@ private fun ChatAttachment(
         }
     }
 
-    DisposableEffect(decryptedFile) {
-        onDispose { decryptedFile?.delete() }
+    DisposableEffect(resolvedFile) {
+        onDispose { resolvedFile?.delete() }
     }
 
-    if (encrypted && decryptedFile == null) {
+    if ((encrypted || inlineAudio) && resolvedFile == null) {
         if (failure != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Couldn't decrypt attachment.", color = SpacePalette.warning, fontSize = 12.sp)
+                Text(
+                    if (encrypted) "Couldn't decrypt attachment." else "Couldn't read voice message.",
+                    color = SpacePalette.warning,
+                    fontSize = 12.sp,
+                )
                 TextButton(onClick = { failure = null; decryptAttempt += 1 }) {
                     Text("Retry", color = SpacePalette.accentBright, fontSize = 12.sp)
                 }
@@ -1882,11 +1907,12 @@ private fun ChatAttachment(
         }
         return
     }
-    val url = decryptedFile?.toURI()?.toString() ?: media.url
+    val url = resolvedFile?.let { Uri.fromFile(it).toString() } ?: media.url
     val isGif = media.mediaType.contains("gif", ignoreCase = true) ||
         media.url.substringBefore("?").endsWith(".gif", ignoreCase = true)
     when {
-        media.mediaType.startsWith("audio/") -> VoiceAudioPlayer(url, media.waveform)
+        media.mediaType.startsWith("audio/") || media.mediaType == "audio" ->
+            VoiceAudioPlayer(url, media.waveform, media.durationMs)
         media.mediaType.startsWith("video/") -> MessageVideoPlayer(url)
         isGif && !autoPlayGif -> Surface(
             modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(90.dp).clickable(onClick = onPlayGif),
@@ -1906,6 +1932,48 @@ private fun ChatAttachment(
         )
     }
 }
+
+private fun decodeInlineAudio(dataUrl: String, cacheDirectory: File): File {
+    val comma = dataUrl.indexOf(',')
+    require(dataUrl.startsWith("data:", ignoreCase = true) && comma > 5) {
+        "Voice message data is malformed."
+    }
+    val metadata = dataUrl.substring(5, comma)
+    require(metadata.split(';').any { it.equals("base64", ignoreCase = true) }) {
+        "This voice message uses an unsupported encoding."
+    }
+    val mimeType = metadata.substringBefore(';').lowercase(Locale.ROOT)
+    require(dataUrl.length - comma - 1 <= MAX_INLINE_AUDIO_BYTES * 4 / 3 + 8) {
+        "Voice messages larger than 40 MB cannot be played."
+    }
+    val encodedAudio = dataUrl.substring(comma + 1)
+    val audio = try {
+        Base64.decode(encodedAudio, Base64.DEFAULT)
+    } catch (error: IllegalArgumentException) {
+        throw IllegalArgumentException("Voice message data is malformed.", error)
+    }
+    require(audio.isNotEmpty()) { "This voice message is empty." }
+    require(audio.size <= MAX_INLINE_AUDIO_BYTES) {
+        "Voice messages larger than 40 MB cannot be played."
+    }
+    val extension = when (mimeType) {
+        "audio/webm" -> "webm"
+        "audio/ogg" -> "ogg"
+        "audio/mp4", "audio/m4a" -> "m4a"
+        "audio/mpeg", "audio/mp3" -> "mp3"
+        else -> "audio"
+    }
+    return File.createTempFile("space-voice-", ".$extension", cacheDirectory).apply {
+        try {
+            writeBytes(audio)
+        } catch (error: Exception) {
+            delete()
+            throw error
+        }
+    }
+}
+
+private const val MAX_INLINE_AUDIO_BYTES = 40 * 1024 * 1024
 
 @Composable
 private fun MessageVideoPlayer(url: String) {
@@ -1931,11 +1999,17 @@ private fun MessageVideoPlayer(url: String) {
 }
 
 @Composable
-private fun VoiceAudioPlayer(url: String, waveform: List<Int> = emptyList()) {
+private fun VoiceAudioPlayer(
+    url: String,
+    waveform: List<Int> = emptyList(),
+    durationMs: Long = 0L,
+) {
     val context = LocalContext.current
     var playing by remember(url) { mutableStateOf(false) }
     var position by remember(url) { mutableFloatStateOf(0f) }
-    var duration by remember(url) { mutableFloatStateOf(1f) }
+    var duration by remember(url, durationMs) {
+        mutableFloatStateOf(durationMs.coerceAtLeast(1L).toFloat())
+    }
     val settings = remember(context) { context.getSharedPreferences("space_settings_v2", Context.MODE_PRIVATE) }
     val initialSpeed = remember(url) {
         when (settings.getString("voice_speed", "1x")) {
@@ -1946,73 +2020,156 @@ private fun VoiceAudioPlayer(url: String, waveform: List<Int> = emptyList()) {
     }
     var speed by remember(url) { mutableFloatStateOf(initialSpeed) }
     var prepared by remember(url) { mutableStateOf(false) }
-    val player = remember(url) { MediaPlayer() }
+    var playbackError by remember(url) { mutableStateOf<String?>(null) }
+    val player = remember(url) { ExoPlayer.Builder(context.applicationContext).build() }
 
-    DisposableEffect(url) {
-        runCatching {
-            player.setDataSource(context, Uri.parse(url))
-            player.setOnPreparedListener {
-                duration = it.duration.coerceAtLeast(1).toFloat()
-                prepared = true
+    DisposableEffect(player, url) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                prepared = playbackState == Player.STATE_READY
+                if (playbackState == Player.STATE_READY) {
+                    player.duration.takeIf { it > 0L }?.let { duration = it.toFloat() }
+                } else if (playbackState == Player.STATE_ENDED) {
+                    position = 0f
+                }
             }
-            player.setOnCompletionListener { playing = false; position = 0f }
-            player.prepareAsync()
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                playbackError = error.errorCodeName
+                prepared = false
+                playing = false
+            }
         }
-        onDispose { runCatching { player.stop() }; player.release() }
+        player.addListener(listener)
+        player.setMediaItem(MediaItem.fromUri(Uri.parse(url)))
+        player.prepare()
+        player.setPlaybackSpeed(speed)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
     }
-    LaunchedEffect(playing) {
+    LaunchedEffect(player, playing) {
         while (playing) {
-            position = player.currentPosition.toFloat()
-            delay(180)
+            position = player.currentPosition.coerceAtLeast(0L).toFloat()
+            delay(120)
         }
     }
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 6.dp).background(SpacePalette.surface, RoundedCornerShape(13.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        SpacePalette.accent.mix(Color.White, if (SpacePalette.isLight) 0.30f else 0.18f),
+                        SpacePalette.panel,
+                        SpacePalette.surface,
+                    ),
+                ),
+            )
+            .border(1.dp, SpacePalette.accent.mix(Color.White, 0.30f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 9.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = {
-            if (playing) {
+            if (player.isPlaying) {
                 player.pause()
-                playing = false
             } else if (prepared) {
-                player.start()
-                playing = true
+                if (player.playbackState == Player.STATE_ENDED) {
+                    player.seekTo(0L)
+                }
+                player.play()
+            } else if (playbackError != null) {
+                playbackError = null
+                player.prepare()
             }
         }) {
-            Icon(if (playing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, if (playing) "Pause voice message" else "Play voice message", tint = SpacePalette.accentBright)
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                SpacePalette.accent.mix(Color.White, 0.45f),
+                                SpacePalette.accent,
+                                SpacePalette.accent.mix(Color.Black, 0.24f),
+                            ),
+                        ),
+                    )
+                    .border(1.dp, Color.White.copy(alpha = 0.48f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    if (playing) "Pause voice message" else "Play voice message",
+                    tint = Color.White,
+                )
+            }
         }
         Column(modifier = Modifier.weight(1f)) {
-            if (waveform.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(22.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    waveform.take(48).forEachIndexed { index, sample ->
-                        val progress = position / duration.coerceAtLeast(1f)
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight((0.2f + sample.coerceIn(0, 100) / 125f).coerceIn(0.2f, 1f))
-                                .background(
-                                    if (index.toFloat() / waveform.size <= progress) SpacePalette.accentBright else SpacePalette.secondary,
-                                    RoundedCornerShape(2.dp),
-                                ),
-                        )
-                    }
+            Text(
+                if (playing) "SPACE VOICE · PLAYING" else "SPACE VOICE",
+                color = SpacePalette.secondary,
+                fontSize = 8.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 1.2.sp,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().height(27.dp).padding(horizontal = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val bars = waveform.takeIf { it.isNotEmpty() } ?: List(40) { index ->
+                    (20 + abs(sin(index * 0.55)) * 55).toInt()
+                }
+                bars.forEachIndexed { index, sample ->
+                    val progress = position / duration.coerceAtLeast(1f)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight((0.18f + sample.coerceIn(0, 100) / 125f).coerceIn(0.18f, 1f))
+                            .background(
+                                if (index.toFloat() / bars.size <= progress) SpacePalette.accentBright else SpacePalette.secondary.copy(alpha = 0.65f),
+                                RoundedCornerShape(2.dp),
+                            ),
+                    )
                 }
             }
             Slider(
                 value = position.coerceIn(0f, duration),
                 onValueChange = { position = it },
-                onValueChangeFinished = { player.seekTo(position.toInt()) },
+                onValueChangeFinished = { player.seekTo(position.toLong()) },
                 valueRange = 0f..duration.coerceAtLeast(1f),
             )
-            Text("${formatDuration(position.toLong())} / ${formatDuration(duration.toLong())}", color = SpacePalette.secondary, fontSize = 10.sp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${formatDuration(position.toLong())} / ${formatDuration(duration.toLong())}",
+                    color = SpacePalette.text,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                playbackError?.let {
+                    Text(
+                        "Audio playback failed (${it})",
+                        color = SpacePalette.warning,
+                        fontSize = 9.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
         TextButton(onClick = {
             speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; else -> 1f }
-            runCatching { player.playbackParams = player.playbackParams.setSpeed(speed) }
+            settings.edit().putString("voice_speed", "${speed}x").apply()
+            player.setPlaybackSpeed(speed)
         }) {
             Text("${speed}x", color = SpacePalette.accentBright, fontSize = 11.sp)
         }
